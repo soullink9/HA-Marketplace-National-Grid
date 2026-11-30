@@ -8,14 +8,12 @@ Unique IDs are "<service point>_<key>": changing a key would create new entities
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.const import UnitOfEnergy, UnitOfPower
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
-from .coordinator import NationalGridConfigEntry, NationalGridCoordinator
+from .coordinator import NationalGridConfigEntry
+from .entity import NationalGridEntity
 
 # The coordinator fetches everything; the sensors only read what it has, so they never need to wait on each other.
 PARALLEL_UPDATES = 0
@@ -24,32 +22,29 @@ PARALLEL_UPDATES = 0
 async def async_setup_entry(
     hass: HomeAssistant, entry: NationalGridConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
-    """Create the four sensors for every meter the coordinator found."""
+    """Create the four sensors for every meter, and for any meter added to the login later."""
     coordinator = entry.runtime_data
-    sensors = []
-    for service_point in coordinator.meters:
-        for sensor_class in (GridPowerSensor, EnergyTodaySensor, CostTodaySensor, RateSensor):
-            sensors.append(sensor_class(coordinator, service_point))
-    async_add_entities(sensors)
+    added: set[str] = set()
+
+    @callback
+    def add_new_meters() -> None:
+        """Add sensors for meters that have none yet (the coordinator looks for new meters once a day)."""
+        sensors = []
+        for service_point in coordinator.meters:
+            if service_point in added:
+                continue
+            added.add(service_point)
+            for sensor_class in (GridPowerSensor, EnergyTodaySensor, CostTodaySensor, RateSensor):
+                sensors.append(sensor_class(coordinator, service_point))
+        if sensors:
+            async_add_entities(sensors)
+
+    add_new_meters()
+    entry.async_on_unload(coordinator.async_add_listener(add_new_meters))
 
 
-class NationalGridSensor(CoordinatorEntity[NationalGridCoordinator], SensorEntity):
-    """Shared base: one device per meter, and access to that meter's real-time reads."""
-
-    _attr_has_entity_name = True
-    key = ""  # set by each sensor; part of the unique ID, and its name's key in translations/en.json
-
-    def __init__(self, coordinator: NationalGridCoordinator, service_point: str) -> None:
-        """Attach the sensor to its meter's device."""
-        super().__init__(coordinator)
-        self.service_point = service_point
-        self._attr_unique_id = f"{service_point}_{self.key}"
-        self._attr_translation_key = self.key
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, service_point)},
-            name=f"National Grid {service_point}",
-            manufacturer="National Grid",
-        )
+class NationalGridSensor(NationalGridEntity, SensorEntity):
+    """Shared base for the sensors: access to the meter's real-time reads."""
 
     @property
     def reads(self):

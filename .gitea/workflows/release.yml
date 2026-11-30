@@ -1,11 +1,13 @@
-# Publishes a release on Gitea: nationalgrid.zip and its SHA256SUMS, with notes from that version's section of CHANGELOG.md.
+# Publishes a release on Gitea: nationalgrid.zip and its SHA256SUMS, with notes from that version's section of
+# CHANGELOG.md.
 #
 # Two ways to start it:
-#   - Actions tab → Release → Run workflow, and enter the version (1.2.1). This also creates the tag (v1.2.1) on
-#     the commit it releases.
-#   - Push a version tag:  git tag v1.2.1 && git push origin v1.2.1
-# It refuses to publish unless every version in the project and CHANGELOG.md agree with it and every check passes,
-# so a release always matches the code in it. A version with a suffix (-beta) is a pre-release.
+#   - Push a version tag (with main):  git push origin main v2026.11.29
+#   - Actions tab → Release → Run workflow, and enter the version (2026.11.29). This also creates the tag
+#     (v2026.11.29) on the commit it releases.
+# Versions are dates (YYYY.M.D, a fourth number for a second release the same day). It refuses to publish unless
+# the tag is one, it matches manifest.json and CHANGELOG.md, and every check passes, so a release always matches
+# the code in it.
 #
 # With Gitea push-mirroring to GitHub, the new tag reaches GitHub at the mirror's next push, and GitHub's own release
 # workflow (.github/workflows/release.yml) then publishes the same release there, built from the same tag: that's the
@@ -21,12 +23,21 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to release, without the v (for example 1.2.1)"
+        description: "Version to release, without the v (for example 2026.11.29)"
         required: true
 
-# No telemetry from any tool a step runs: GH_TELEMETRY for the GitHub CLI (on by default),
-# DO_NOT_TRACK for any other tool that honours it. tests/test_release.py checks every workflow sets both.
+# Gitea's runner otherwise uses sh inside containers, where pipefail and [[ ]] silently break.
+defaults:
+  run:
+    shell: bash
+
+# Gitea versions without workflow permissions ignore this key: then set the repository's default Actions token to
+# read-only, and give the release job a RELEASE_TOKEN that can only create releases.
+permissions:
+  contents: read
+
 env:
+  # No telemetry from any tool a job runs (gh's opt-out, and DO_NOT_TRACK for the rest). Checked by test_release.py.
   GH_TELEMETRY: "false"
   DO_NOT_TRACK: "1"
   PUBLIC_REPOSITORY: soullink9/HA-Marketplace-National-Grid
@@ -39,15 +50,15 @@ env:
 
 jobs:
   tests:
-    # Home Assistant 2026.11 runs on Python 3.14 and supports nothing older, so that's what the tests run on
+    # Read-only, and never given RELEASE_TOKEN: this job installs the checks' tools from PyPI.
     runs-on: ubuntu-latest
-    # Read-only, and never given RELEASE_TOKEN: this job installs ruff from PyPI. The job's token only fetches the
-    # code and isn't kept in the checkout.
     permissions:
       contents: read
     container:
-      image: python:3.14-bookworm
+      image: python:3.14-trixie@sha256:40bc16b613d4d54b03d301542b3123b855b167a66436bfdc91004e46d3a64043 # 3.14-trixie
     steps:
+      # The one step that can't live in scripts/: the scripts arrive with the code. The token goes to git only through
+      # this step's environment, never on the command line or into .git/config.
       - name: Get the code
         env:
           TOKEN: ${{ secrets.GITEA_TOKEN }}
@@ -61,31 +72,24 @@ jobs:
           git checkout -q FETCH_HEAD
           git log -1 --format='Testing %h %s'
 
-      - name: Install what the checks need (from PyPI)
-        run: pip install --no-cache-dir ruff
+      - name: Install what the checks need (from PyPI, pinned)
+        run: scripts/install_checks.sh
 
-      - name: Lint and format (ruff)
-        run: ruff check && ruff format --check
-
-      - name: Tests
-        run: |
-          python3 tests/test_integration.py &&
-            python3 tests/test_bad_data.py &&
-            python3 tests/test_release.py
-
-      - name: Build nationalgrid.zip, and check it installs as custom_components/nationalgrid/
-        run: python3 scripts/build_package.py
+      - name: Lint, tests, and build and check nationalgrid.zip
+        run: scripts/check.sh
 
   release:
     needs: tests
     runs-on: ubuntu-latest
-    # The only job that may write, and the only one that gets RELEASE_TOKEN (in its publish step alone). It runs
-    # nothing but git and the repository's own scripts.
+    # The only job that may write, and the only one that gets RELEASE_TOKEN (in its publish step alone). It installs
+    # nothing and runs only git and the repository's own scripts (Python's standard library).
     permissions:
       contents: write
     container:
-      image: python:3.14-bookworm
+      image: python:3.14-trixie@sha256:40bc16b613d4d54b03d301542b3123b855b167a66436bfdc91004e46d3a64043 # 3.14-trixie
     steps:
+      # The one step that can't live in scripts/: the scripts arrive with the code. The token goes to git only through
+      # this step's environment, never on the command line or into .git/config.
       - name: Get the code
         env:
           TOKEN: ${{ secrets.GITEA_TOKEN }}
@@ -99,18 +103,11 @@ jobs:
           git checkout -q FETCH_HEAD
           git log -1 --format='Releasing %h %s'
 
-      - name: Work out the version
+      - name: Work out the tag
         id: version
         env:
           INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
-            tag="$GITHUB_REF_NAME"
-          else
-            tag="v${INPUT_VERSION#[vV]}"  # (a "v" typed by mistake is fine)
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: scripts/release_tag.sh "$INPUT_VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Check the version and take the release notes from CHANGELOG.md
         id: notes
@@ -128,5 +125,4 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
           COMMIT: ${{ steps.version.outputs.commit }}
           TITLE: ${{ steps.notes.outputs.title }}
-          PRERELEASE: ${{ steps.notes.outputs.prerelease }}
-        run: python3 scripts/publish_gitea_release.py "$TAG" "$COMMIT" "$TITLE" notes.md "$PRERELEASE" dist/*
+        run: python3 scripts/publish_gitea_release.py "$TAG" "$COMMIT" "$TITLE" notes.md dist/*

@@ -1,5 +1,48 @@
 # Changelog
 
+## 2026.11.29
+
+Versions are now dates: this is 2026.11.29, the release after 1.3.4, and the Marketplace offers it as an update as
+usual. Nothing to change in your setup.
+
+- **Meters added to your login appear by themselves** within a day, with their sensors, without reloading. A meter
+  removed from your login has its device removed (its statistics stay), and a stale device can be deleted from its
+  page.
+- **Reconfigure** on the integration's page lets you enter a new National Grid password before the old one stops
+  working.
+- **Download diagnostics** on the integration's page gives a file for bug reports, with your email, password and
+  every account and meter number removed.
+- The setup form explains each field, and shows "Unexpected error" for a failure that isn't a wrong password or a
+  network problem (it used to say "Could not reach National Grid").
+- Sensors have their own icons, and their devices link to National Grid's website.
+- Renaming a sensor's entity ID now updates it in place (Home Assistant 2026.11's new behaviour).
+- A failing bill-history or settled-data service is logged once, with an info line when it's back, instead of a
+  warning at every retry.
+- Fixes a warning Home Assistant logged each time the integration was reloaded or its sign-in was checked: it closed
+  Home Assistant's web session itself instead of handing it back.
+- Error messages from National Grid no longer reach Home Assistant's debug log through tracebacks of a failed
+  setup; errors are named by type and HTTP status only, everywhere.
+- **The licence is now MIT** (it was GPL-3.0), in `LICENSE` and in the integration folder, so it ships in the zip.
+
+### Repository
+
+- The tests are now a pytest suite that runs the integration inside a real Home Assistant
+  (pytest-homeassistant-custom-component 0.13.375, which brings Home Assistant 2026.10.4, the newest available),
+  against a fake National Grid: setup, every config flow path, sensors, diagnostics, translations, bad data and the
+  nine-day simulation. The old stand-ins for Home Assistant (`tests/stubs.py`) are gone.
+- Every check is a script (`scripts/install_checks.sh`, `scripts/check.sh`) that the Gitea and GitHub workflows
+  both call. Every workflow runs its steps with bash.
+- Gitea's jobs run in `python:3.14-trixie`, pinned by digest. GitHub's actions are pinned by commit SHA
+  (`actions/checkout` v7.0.1, `actions/setup-python` v7.1.0, `actions/upload-artifact` v7.0.2,
+  `actions/download-artifact` v8.0.2), and ruff by version and wheel hashes (`requirements-ci.txt`, ruff 0.17.6).
+- GitHub's CI fetches with plain git instead of `actions/checkout`, which sends GitHub a report on pull requests that
+  can't be turned off.
+- The release scripts accept only date versions (`v2026.11.29`, `v2026.11.29.2`) and sort them by number; there are
+  no pre-releases. The package check now also requires the licence and both brand icons at their exact sizes.
+- New pages: `SECURITY.md`; the Code of Conduct is now the Contributor Covenant 2.1. The docs are reorganised into
+  Installation, Entities, Dashboards and Automations, How the Numbers Work, Troubleshooting, Privacy (with every
+  host contacted, and the telemetry checks) and Development.
+
 ## 1.3.4 (2026-11-26)
 
 No telemetry, anywhere. Nothing changes in the integration itself, and nothing to change in your setup.

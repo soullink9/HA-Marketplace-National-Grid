@@ -1,47 +1,39 @@
 """What National Grid sends that isn't usable: numbers that aren't numbers, and errors carrying account details.
 
-Run with plain Python (no Home Assistant needed):  python3 tests/test_bad_data.py
-
 National Grid's replies are taken as they come, so a bill, a settled reading or a real-time read could hold NaN,
 infinity, text or nothing where a number belongs. None of that may reach the statistics (one bad row spoils every
 running total after it) or the sensors. And py-nationalgrid's error messages can include request addresses and
 parts of the reply, so the log must name an error by its type and HTTP status only.
-
-Exits with 1 if anything is wrong.
 """
 
-import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 import logging
 import math
-import sys
-import types
 
-import stubs
+from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder.statistics import statistics_during_period
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
+from py_nationalgrid import NationalGridError
+import pytest
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
+from pytest_homeassistant_custom_component.components.recorder.common import async_wait_recording_done
 
-stubs.install()
-from nationalgrid import coordinator as ng, sensor  # noqa: E402 - must come after the stand-ins are installed
-from nationalgrid.const import STATISTICS  # noqa: E402
+from custom_components.nationalgrid.const import STATISTICS
+from custom_components.nationalgrid.coordinator import _describe, _finite
 
-TZ, HOUR, QUARTER = stubs.TZ, timedelta(hours=1), timedelta(minutes=15)
-now, PROBLEMS, STORE = stubs.now, stubs.PROBLEMS, stubs.STORE
+from .conftest import set_up
+from .fake_national_grid import TZ, FakeNationalGrid, local
+
 SECRET = "ACCOUNT-8675309"  # stands for anything private in an error's message: it must never be logged
 NAN, INF = float("nan"), float("inf")
+QUARTER = timedelta(minutes=15)
+BAD_VALUES = [NAN, INF, -INF, "abc", "nan", None]
+RATE = "sensor.national_grid_123_effective_rate"
 
 
-def check(ok, message):
-    """Print one result and remember failures."""
-    print(("PASS " if ok else "FAIL ") + message)
-    if not ok:
-        PROBLEMS.append(message)
-
-
-def local(*args):
-    """Local wall-clock time -> UTC instant."""
-    return datetime(*args, tzinfo=TZ).astimezone(UTC)
-
-
-class LeakyError(stubs.NationalGridError):
+class LeakyError(NationalGridError):
     """Like py-nationalgrid's RestAPIError: an HTTP status, and a message with the request and reply in it."""
 
     status = 503
@@ -51,6 +43,7 @@ class LeakyError(stubs.NationalGridError):
 
 
 def bill(start, end, kwh, charges):
+    """One bill as National Grid sends it."""
     return {
         "readFromDate": f"{start}T00:00:00",
         "readDate": f"{end}T00:00:00",
@@ -69,203 +62,97 @@ BILLS = [  # newest first, like National Grid; only the last two are usable
     bill("2026-04-01", "2026-05-01", 500, 100.0),
 ]
 BLENDED = round(250.0 / 1000, 4)
-BAD_VALUES = [NAN, INF, -INF, None, "abc", "nan"]
 
 
 def value_for(start):
-    """The value National Grid sends for a 15-minute slot: import at night, export (negative) at midday, and a
-    bad value in one slot an hour from 3 AM to 6 AM local."""
+    """Import at night, export (negative) at midday, and a bad value in one slot an hour from 3 AM to 6 AM local."""
     local_start = start.astimezone(TZ)
     if 3 <= local_start.hour < 6 and local_start.minute == 30:
         return BAD_VALUES[int(start.timestamp() // 3600) % len(BAD_VALUES)]
     return -0.3 if 10 <= local_start.hour < 15 else 0.25
 
 
-class FakeNationalGrid:
-    """National Grid with bad numbers mixed in, and (when `failing`) errors that carry an account number."""
+class BadData(FakeNationalGrid):
+    """National Grid with bad numbers mixed into its bills, settled readings and real-time reads."""
 
-    failing = False
+    def __init__(self):
+        """History from Oct 10, inside the newest (unusable) bill."""
+        super().__init__()
+        self.install = local(2026, 10, 10)
+        self.bills = BILLS
 
-    async def get_linked_accounts(self):
-        return [{"billingAccountId": "A1"}]
+    def settled_value(self, start):
+        return value_for(start)
 
-    async def get_billing_account(self, account_id):
-        meter = {
-            "hasAmiSmartMeter": True,
-            "fuelType": "Electric",
-            "servicePointNumber": 123,
-            "meterNumber": "M1",
-            "meterPointNumber": 1,
-        }
-        return {"premiseNumber": 999, "customerNumber": 55, "meter": {"nodes": [meter]}}
-
-    async def get_electric_bill_history(self, account, customer):
-        if self.failing:
-            raise LeakyError()
-        return [dict(b) for b in BILLS]
-
-    async def get_ami_energy_usages(self, meter, premise, sp, meter_point, date_from, date_to, fuel_type=None):
-        if self.failing:
-            raise LeakyError()
-        t, stop, records = local(2026, 11, 1), now() - timedelta(hours=36), []
-        while t + QUARTER <= stop:
-            records.append({"date": t.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "quantity": value_for(t)})
-            t += QUARTER
-        return records
-
-    async def get_interval_reads(self, premise, sp, start_local_naive):
-        if self.failing:
-            raise LeakyError()
-        t = max(start_local_naive.replace(tzinfo=TZ).astimezone(UTC), now() - timedelta(days=7))
-        reads = []
-        while t + QUARTER <= now() - timedelta(minutes=45):
-            reads.append(
-                {
-                    "startTime": t.astimezone(TZ).isoformat(),
-                    "endTime": (t + QUARTER).astimezone(TZ).isoformat(),
-                    "value": value_for(t),
-                }
-            )
-            t += QUARTER
-        return reads
+    def realtime_value(self, start):
+        return value_for(start)
 
 
-class Captured(logging.Handler):
-    """Keeps every log line the integration writes."""
-
-    lines = []
-
-    def emit(self, record):
-        Captured.lines.append(record.getMessage())
-
-
-def new_coordinator():
-    hass = types.SimpleNamespace(config=types.SimpleNamespace(currency="USD"))
-    hass.config_entries = types.SimpleNamespace(async_update_entry=lambda entry, data: setattr(entry, "data", data))
-    entry = types.SimpleNamespace(data={"username": "user@example.com", "password": "secret"})
-    coordinator = ng.NationalGridCoordinator(hass, entry)
-    coordinator.api = FakeNationalGrid()
-    return coordinator
+async def poll(hass: HomeAssistant, freezer, until):
+    """Let the integration poll every 15 minutes until `until`."""
+    while dt_util.utcnow() < until:
+        freezer.tick(QUARTER)
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=1))
+        await hass.async_block_till_done(wait_background_tasks=True)
+        await async_wait_recording_done(hass)
 
 
-async def test_numbers():
-    """Bad numbers are skipped everywhere; good ones (negative export included) are kept."""
-    check(
-        [ng._finite(v) for v in (1, "2.5", -3.0, NAN, INF, -INF, None, "abc", "nan", [])]
-        == [1.0, 2.5, -3.0, None, None, None, None, None, None, None],
-        "_finite: numbers and numeric text kept (negative too), NaN/infinity/None/text refused",
+async def statistics(hass: HomeAssistant):
+    """Every stored row of meter 123's four statistics, as {key: [rows, oldest first]}."""
+    ids = {key: f"nationalgrid:123_{key}" for key in STATISTICS}
+    rows = await get_instance(hass).async_add_executor_job(
+        statistics_during_period, hass, local(2026, 1, 1), None, set(ids.values()), "hour", None, {"state", "sum"}
     )
-
-    stubs.CLOCK["now"] = local(2026, 11, 5, 12)
-    coordinator = new_coordinator()
-    await coordinator._async_setup()
-    await coordinator._update_rates()
-    periods, blended = coordinator.rates.get("A1", ([], None))
-    check(blended == BLENDED, f"bills: blended rate from the usable bills only ({blended}, expected {BLENDED})")
-    check(
-        [round(rate, 4) for _, _, rate in periods] == [0.3, 0.2],
-        f"bills: only the usable bills get a period rate ({[rate for _, _, rate in periods]})",
-    )
-    check(
-        coordinator.rate("123", local(2026, 10, 15)) == BLENDED,
-        "an hour in a bill with unusable totals gets the blended rate",
-    )
-
-    since = local(2026, 11, 1)
-    settled, failed, _ = await coordinator._fetch_settled("123", coordinator.meters["123"], since, now(), False)
-    bad_hours = {ng._hour(t) for t in (local(2026, 11, d, h, 30) for d in range(1, 4) for h in (3, 4, 5))}
-    check(not failed and settled, "settled: the readings are used")
-    check(not bad_hours & set(settled), "settled: an hour with any reading that isn't a number is left out whole")
-    check(
-        all(math.isfinite(i) and math.isfinite(e) and i >= 0 and e >= 0 for i, e in settled.values()),
-        "settled: every hour kept is finite, split into import and export",
-    )
-    noon = ng._hour(local(2026, 11, 2, 12))
-    check(
-        math.isclose(settled.get(noon, (0, 0))[1], 1.2), f"settled: negative readings are export ({settled.get(noon)})"
-    )
-
-    reads, realtime, _ = await coordinator._fetch_realtime("123", coordinator.meters["123"], since, now())
-    check(
-        reads and all(isinstance(r["value"], float) and math.isfinite(r["value"]) for r in reads),
-        f"real-time: only reads with a finite value are kept ({len(reads)} reads)",
-    )
-    check(any(r["value"] < 0 for r in reads), "real-time: negative reads (export) are kept")
-    bad_hour = ng._hour(local(2026, 11, 4, 3))
-    check(
-        bad_hour in realtime and not realtime[bad_hour].complete,
-        "real-time: an hour with a dropped read counts as incomplete",
-    )
+    return {key: rows.get(statistic_id, []) for key, statistic_id in ids.items()}
 
 
-async def test_polling():
-    """A few days of polling with bad numbers mixed in: every stored row and sensor value is a finite number."""
-    STORE.clear()
-    problems_before = len(PROBLEMS)
-    stubs.CLOCK["now"] = local(2026, 11, 3, 0, 15)
-    coordinator = new_coordinator()
-    await coordinator._async_setup()
-    while now() < local(2026, 11, 6):
-        coordinator.data = await coordinator._async_update_data()
-        values = [
-            sensor.GridPowerSensor(coordinator, "123").native_value,
-            sensor.EnergyTodaySensor(coordinator, "123").native_value,
-        ]
-        if not all(v is None or math.isfinite(v) for v in values):
-            PROBLEMS.append(f"a sensor isn't a finite number at {now()}: {values}")
-        stubs.CLOCK["now"] += QUARTER
-    ids = [f"nationalgrid:123_{key}" for key in STATISTICS]
-    rows = [row for statistic_id in ids for row in STORE[statistic_id].values()]
-    check(
-        rows and len(PROBLEMS) == problems_before,
-        f"three days of polls: {len(rows)} rows stored, all finite and none negative",
-    )
-    for statistic_id in ids:
-        series = STORE[statistic_id]
+def test_helpers():
+    """Numbers and numeric text are kept (negative too); NaN, infinity, None and text are refused. Errors are
+    named by type and HTTP status only."""
+    values = [1, "2.5", -3.0, NAN, INF, -INF, None, "abc", "nan", []]
+    assert [_finite(v) for v in values] == [1.0, 2.5, -3.0, None, None, None, None, None, None, None]
+    assert _describe(LeakyError()) == "LeakyError (HTTP 503)"
+    assert _describe(TimeoutError("x")) == "TimeoutError"
+
+
+async def test_bad_numbers(hass: HomeAssistant, freezer, config_entry, monkeypatch):
+    """Three days of polls with bad numbers mixed in: every stored value and sensor state is a finite number."""
+    fake = BadData()
+    monkeypatch.setattr("custom_components.nationalgrid.coordinator.NationalGridClient", fake.client)
+    freezer.move_to(local(2026, 11, 3, 0, 15))
+    assert await set_up(hass, config_entry)
+    assert float(hass.states.get(RATE).state) == BLENDED  # from the usable bills only
+    await poll(hass, freezer, local(2026, 11, 6))
+
+    rows = await statistics(hass)
+    assert all(rows.values())
+    for key, series in rows.items():
         total = 0.0
-        for ts in sorted(series):
-            total += series[ts]["state"]
-            if not math.isclose(series[ts]["sum"], total, abs_tol=1e-6):
-                PROBLEMS.append(f"{statistic_id} running total jumps at {ts}")
-                break
-    check(len(PROBLEMS) == problems_before, "…and every running total adds up")
+        for row in series:
+            assert math.isfinite(row["state"]) and row["state"] >= 0, f"{key} holds {row['state']}"
+            total += row["state"]
+            assert math.isclose(row["sum"], total, abs_tol=1e-6), f"{key} running total jumps at {row['start']}"
+
+    # Oct 15 is in the newest bill, whose kWh isn't a number: priced at the blended rate instead.
+    by_start = {key: {row["start"]: row["state"] for row in series} for key, series in rows.items()}
+    hour = local(2026, 10, 15, 20).timestamp()
+    assert math.isclose(by_start["cost"][hour], by_start["energy"][hour] * BLENDED, abs_tol=1e-9)
+    # Midday readings are negative: export, counted in the "return" statistic.
+    assert math.isclose(by_start["return"][local(2026, 11, 2, 12).timestamp()], 1.2, abs_tol=1e-9)
+
+    for entity_id in ("sensor.national_grid_123_grid_power", "sensor.national_grid_123_energy_imported_today"):
+        assert math.isfinite(float(hass.states.get(entity_id).state))
 
 
-async def test_errors():
-    """Errors are logged by type and status, never by their message."""
-    check(ng._describe(LeakyError()) == "LeakyError (HTTP 503)", "_describe: type and HTTP status")
-    check(ng._describe(TimeoutError("x")) == "TimeoutError", "_describe: type alone when there's no status")
-
-    stubs.CLOCK["now"] = local(2026, 11, 5, 12)
-    coordinator = new_coordinator()
-    await coordinator._async_setup()
-    coordinator.api.failing = True
-    Captured.lines.clear()
-    await coordinator._update_rates()
-    since = local(2026, 11, 1)
-    _, failed, _ = await coordinator._fetch_settled("123", coordinator.meters["123"], since, now(), False)
-    try:
-        await coordinator._async_update_data()
-        update_error = ""
-    except stubs.UpdateFailed as err:
-        update_error = str(err)
-    logged = "\n".join(Captured.lines)
-    check(failed and "LeakyError (HTTP 503)" in logged, f"bill and settled errors are logged ({logged!r})")
-    check(SECRET not in logged, "…without the error's message")
-    check(
-        "LeakyError (HTTP 503)" in update_error and SECRET not in update_error,
-        f"a failed update reports the type and status only ({update_error!r})",
-    )
-
-
-if __name__ == "__main__":
-    logger = logging.getLogger("nationalgrid")
-    logger.addHandler(Captured())
-    logger.setLevel(logging.DEBUG)
-    asyncio.run(test_numbers())
-    asyncio.run(test_polling())
-    asyncio.run(test_errors())
-    for problem in PROBLEMS[:25]:
-        print("PROBLEM:", problem)
-    print(f"{len(PROBLEMS)} problems" if PROBLEMS else "all checks passed")
-    sys.exit(1 if PROBLEMS else 0)
+@pytest.mark.parametrize("failing", ["get_electric_bill_history", "get_ami_energy_usages", "get_interval_reads"])
+async def test_errors_keep_their_message_out_of_the_log(
+    hass: HomeAssistant, config_entry, national_grid, failing, caplog
+):
+    """Bill, settled and real-time errors are logged by type and status, never with their message."""
+    caplog.set_level(logging.DEBUG)  # every logger, Home Assistant's own included
+    national_grid.errors[failing] = LeakyError()
+    await set_up(hass, config_entry)
+    if failing == "get_interval_reads":
+        assert config_entry.state is ConfigEntryState.SETUP_RETRY  # no usage at all: setup is retried
+    assert "LeakyError (HTTP 503)" in caplog.text
+    assert SECRET not in caplog.text

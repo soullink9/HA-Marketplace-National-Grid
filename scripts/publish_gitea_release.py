@@ -1,7 +1,7 @@
 """Publishes a release on Gitea: creates it (and its tag) or updates it, then uploads its files.
 
 Used by .gitea/workflows/release.yml:
-    python3 scripts/publish_gitea_release.py <tag> <commit> <title> <notes file> <prerelease true|false> <file>...
+    python3 scripts/publish_gitea_release.py <tag> <commit> <title> <notes file> <file>...
 (the files are what build_package.py put in dist/: the integration's zip and its SHA256SUMS)
 
 GitHub's workflow uses the `gh` tool for this; Gitea has no such tool on its runners, so this talks to Gitea's
@@ -35,6 +35,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+
+from release_notes import VERSION_TAG  # scripts/ is on the path when this runs as a script
 
 # The only files a release may carry, with the type each is uploaded as.
 ASSETS = {"nationalgrid.zip": "application/zip", "SHA256SUMS": "text/plain"}
@@ -72,7 +74,7 @@ def _local_host(host):
             return True
         try:
             addresses = [ipaddress.ip_address(info[4][0].split("%")[0]) for info in socket.getaddrinfo(host, None)]
-        except (OSError, ValueError):
+        except OSError, ValueError:
             return False
     return bool(addresses) and all(a.is_loopback or a.is_private or a.is_link_local for a in addresses)
 
@@ -151,10 +153,10 @@ class Gitea:
         )
 
 
-def publish(gitea, tag, commit, title, notes, prerelease, file_paths):
+def publish(gitea, tag, commit, title, notes, file_paths):
     """Create or update the release for `tag` (made on `commit` if the tag doesn't exist yet), and make each
     file its only file of that name. Returns the release."""
-    fields = {"name": title, "body": notes, "prerelease": prerelease, "draft": False}
+    fields = {"name": title, "body": notes, "prerelease": False, "draft": False}  # no pre-releases, ever
     release = gitea.release_for(tag)
     if release is None:
         release = gitea.call("POST", "/releases", {"tag_name": tag, "target_commitish": commit, **fields})
@@ -174,10 +176,12 @@ def publish(gitea, tag, commit, title, notes, prerelease, file_paths):
 
 def main():
     """Read the arguments and environment, and publish."""
-    tag, commit, title, notes_file, prerelease = sys.argv[1:6]
-    file_paths = sys.argv[6:]
+    tag, commit, title, notes_file = sys.argv[1:5]
+    file_paths = sys.argv[5:]
+    if not VERSION_TAG.fullmatch(tag):
+        sys.exit("Not publishing: the tag isn't a date version such as v2026.11.29")
     if not file_paths:
-        sys.exit("Nothing to upload: name the release's files after the pre-release flag")
+        sys.exit("Nothing to upload: name the release's files after the notes file")
     missing = [v for v in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "RELEASE_TOKEN") if not os.environ.get(v)]
     if missing:
         sys.exit(f"Not set: {', '.join(missing)}")
@@ -191,7 +195,7 @@ def main():
         sys.exit(f"Not publishing: {e}")
     gitea = Gitea(server, os.environ["GITHUB_REPOSITORY"], os.environ["RELEASE_TOKEN"])
     try:
-        publish(gitea, tag, commit, title, Path(notes_file).read_text(), prerelease == "true", file_paths)
+        publish(gitea, tag, commit, title, Path(notes_file).read_text(), file_paths)
     except urllib.error.HTTPError as e:
         # The status and reason only: Gitea's reply body can echo the request back
         sys.exit(f"Gitea refused {urllib.parse.urlsplit(e.url).path}: {e.code} {e.reason}")

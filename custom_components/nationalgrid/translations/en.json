@@ -3,20 +3,39 @@
     "step": {
       "user": {
         "title": "National Grid",
-        "data": { "username": "Email", "password": "Password" }
+        "description": "Sign in with the email and password you use on National Grid's website ({website}). One entry covers every account and electric smart meter linked to that login.",
+        "data": { "username": "Email", "password": "Password" },
+        "data_description": {
+          "username": "The email you sign in with on National Grid's website.",
+          "password": "Your National Grid website password. It's stored in Home Assistant and sent only to National Grid."
+        }
       },
       "reauth_confirm": {
         "title": "Sign in to National Grid again",
         "description": "National Grid no longer accepts the saved password for {username}. Enter the current one.",
-        "data": { "password": "Password" }
+        "data": { "password": "Password" },
+        "data_description": {
+          "password": "Your current National Grid website password for this login."
+        }
+      },
+      "reconfigure": {
+        "title": "Change the National Grid password",
+        "description": "Enter the current National Grid website password for {username}. To use a different login, add it as a new entry.",
+        "data": { "password": "Password" },
+        "data_description": {
+          "password": "Your current National Grid website password for this login."
+        }
       }
     },
     "error": {
       "invalid_auth": "Invalid email or password.",
-      "cannot_connect": "Could not reach National Grid."
+      "cannot_connect": "Could not reach National Grid.",
+      "unknown": "Unexpected error. Turn on debug logging and try again to see more in the log."
     },
     "abort": {
-      "already_configured": "This account is already configured."
+      "already_configured": "This account is already configured.",
+      "reauth_successful": "The new password works. National Grid is updating again.",
+      "reconfigure_successful": "The new password works and has been saved."
     }
   },
   "entity": {
@@ -25,6 +44,14 @@
       "energy_today": { "name": "Energy imported today" },
       "cost_today": { "name": "Cost today" },
       "rate": { "name": "Effective rate" }
+    }
+  },
+  "exceptions": {
+    "auth_failed": {
+      "message": "National Grid refused the sign-in ({error}). Enter the current password to continue."
+    },
+    "cannot_connect": {
+      "message": "Could not reach National Grid ({error}). Trying again at the next update."
     }
   }
 }

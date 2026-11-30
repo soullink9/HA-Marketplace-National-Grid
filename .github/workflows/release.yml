@@ -8,8 +8,8 @@
 #      Checking every tag, not only the one pushed, matters: when more than three tags arrive in one push GitHub
 #      starts no workflow for any of them, and a release whose run failed gets another go at the next push.
 #   2. check: for each of them, oldest first, checks out the tag, runs every check and builds the same files Gitea
-#      built (the builds are repeatable, byte for byte). This job can't write anything: it installs ruff from PyPI,
-#      and runs on a read-only token that its checkout doesn't keep.
+#      built (the builds are repeatable, byte for byte). This job can't write anything: it installs the checks' tools
+#      from PyPI (scripts/install_checks.sh), and runs on a read-only token that its checkout doesn't keep.
 #   3. release: for each version whose checks passed, builds the files again from the tag (the repository's own
 #      scripts only, nothing installed), makes sure they're the bytes the check built (same SHA256SUMS), and
 #      publishes them with the same title and notes. Only this job may write to the repository.
@@ -32,9 +32,12 @@ concurrency:
   group: release
   cancel-in-progress: false
 
-# No telemetry from any tool a step runs: GH_TELEMETRY for the GitHub CLI (on by default),
-# DO_NOT_TRACK for any other tool that honours it. tests/test_release.py checks every workflow sets both.
+defaults:
+  run:
+    shell: bash
+
 env:
+  # No telemetry from any tool a job runs (gh's opt-out, and DO_NOT_TRACK for the rest). Checked by test_release.py.
   GH_TELEMETRY: "false"
   DO_NOT_TRACK: "1"
 
@@ -46,7 +49,7 @@ jobs:
     outputs:
       releases: ${{ steps.plan.outputs.releases }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # every tag, to compare with GitHub's releases
           persist-credentials: false
@@ -72,13 +75,13 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.releases) }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ matrix.tag }} # the release is built from its tag, as on Gitea
           persist-credentials: false
 
       # Home Assistant 2026.11 runs on Python 3.14 and supports nothing older, so that's what the tests run on
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
 
@@ -87,25 +90,14 @@ jobs:
           TAG: ${{ matrix.tag }}
         run: python3 scripts/release_notes.py "$TAG" "$GITHUB_REPOSITORY" notes.md
 
-      - name: Install what the checks need
-        run: pip install ruff
+      - name: Install what the checks need (from PyPI, pinned)
+        run: scripts/install_checks.sh
 
-      - name: Lint and format (ruff)
-        run: ruff check && ruff format --check
-
-      - name: Run every test
-        run: |
-          python3 tests/test_integration.py
-          if [ -f tests/test_bad_data.py ]; then python3 tests/test_bad_data.py; fi  # (not in tags before v1.3.1)
-          python3 tests/test_release.py
-
-      - name: Build nationalgrid.zip and SHA256SUMS, and check the zip installs as custom_components/nationalgrid/
-        run: |
-          python3 scripts/build_package.py
-          [ -f dist/SHA256SUMS ] || (cd dist && sha256sum -- * > SHA256SUMS)  # (built by tags from v1.3.1 on)
+      - name: Lint, every test, and build and check nationalgrid.zip and SHA256SUMS
+        run: scripts/check.sh
 
       # What the release job checks its own build against: proof this version passed, and of what it built
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: checked-${{ matrix.tag }}
           path: dist/SHA256SUMS
@@ -127,18 +119,18 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.releases) }}
     steps:
       - name: Get what this version's check built (missing if the check failed)
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: checked-${{ matrix.tag }}
           path: checked
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ matrix.tag }}
           path: source
           persist-credentials: false
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
 
@@ -154,7 +146,6 @@ jobs:
         working-directory: source
         run: |
           python3 scripts/build_package.py
-          [ -f dist/SHA256SUMS ] || (cd dist && sha256sum -- * > SHA256SUMS)  # (built by tags from v1.3.1 on)
           cmp dist/SHA256SUMS ../checked/SHA256SUMS
 
       - name: Publish
@@ -163,16 +154,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ matrix.tag }}
           TITLE: ${{ steps.notes.outputs.title }}
-          PRERELEASE: ${{ steps.notes.outputs.prerelease }}
           LATEST: ${{ matrix.latest }}
         run: |
           # A draft on this tag is what GitHub leaves when a tag goes missing from Gitea for a while: replace it.
-          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" = "true" ]; then
+          if [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" == "true" ]]; then
             gh release delete "$TAG" --yes
           fi
-          # "Latest" only for the newest version without a suffix, so publishing an older version after a newer one
-          # doesn't make it the one .../releases/latest/download/ hands out.
-          flags=(--latest="$LATEST")
-          if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
-          # --verify-tag: publish on the tag Gitea sent, and never create one
-          gh release create "$TAG" dist/* --verify-tag --title "$TITLE" --notes-file notes.md "${flags[@]}"
+          # "Latest" only for the newest version, so publishing an older version after a newer one doesn't make it
+          # the one .../releases/latest/download/ hands out. --verify-tag: publish on the tag Gitea sent, never
+          # create one.
+          gh release create "$TAG" dist/* --verify-tag --title "$TITLE" --notes-file notes.md --latest="$LATEST"

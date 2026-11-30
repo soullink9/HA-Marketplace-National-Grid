@@ -1,0 +1,30 @@
+{
+  "region": "UNY",
+  "premiseNumber": 999,
+  "customerNumber": 55,
+  "serviceAddress": { "serviceAddressCompressed": "1 TEST ST, ANYTOWN NY" },
+  "meter": {
+    "nodes": [
+      {
+        "isSmartMeter": true,
+        "hasAmiSmartMeter": true,
+        "deviceCode": "D1",
+        "fuelType": "Electric",
+        "meterPointTypeCode": "E",
+        "meterPointNumber": 1,
+        "servicePointNumber": 123,
+        "meterNumber": "M1"
+      },
+      {
+        "isSmartMeter": true,
+        "hasAmiSmartMeter": true,
+        "deviceCode": "D2",
+        "fuelType": "Gas",
+        "meterPointTypeCode": "G",
+        "meterPointNumber": 2,
+        "servicePointNumber": 456,
+        "meterNumber": "M2"
+      }
+    ]
+  }
+}

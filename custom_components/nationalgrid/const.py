@@ -4,6 +4,9 @@ from datetime import UTC, datetime, timedelta
 
 DOMAIN = "nationalgrid"
 
+# National Grid's customer website: where users sign in, and the device page's "Visit" link.
+WEBSITE = "https://www.nationalgridus.com/"
+
 # Bump this to make every installation re-import its full history once (for example after a change to how
 # hours are stored). The current value is kept in the config entry's data under "history".
 HISTORY_VERSION = 3

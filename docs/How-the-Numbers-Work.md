@@ -1,4 +1,4 @@
-# How It Works
+# How the Numbers Work
 
 ## Two kinds of data
 
@@ -67,4 +67,12 @@ are priced once rates are known.
 ## Which meters are included
 
 Every **electric** meter with smart meter (AMI) data on every account linked to your login. Gas meters and meters
-without smart meter data have no 15-minute reads, so they're skipped.
+without smart meter data have no 15-minute reads, so they're skipped. The list is checked again once a day, so a
+meter added to the login appears by itself, and a meter removed from it loses its device (not its statistics).
+
+## Numbers that aren't numbers
+
+Every value from National Grid is checked before it's used. A bill, settled reading or real-time read that holds
+something other than a finite number (missing, text, NaN or infinity) is skipped, rather than written into the
+statistics, where it would spoil every running total after it. Bills with no usage or negative charges are skipped
+too. Negative readings are counted as export.

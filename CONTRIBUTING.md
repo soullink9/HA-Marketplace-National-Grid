@@ -1,173 +1,155 @@
-# Contributing to the National Grid integration
+# Contributing to NG
 
-Thanks for helping. This page is for anyone changing the code: where things live, the rules the code keeps,
-how to check a change, and how to release one.
-
-## Ground rules
-
-- **Keep it slim.** The whole integration is a few hundred lines. Prefer a small, clear change over a new layer.
-- **Only National Grid is contacted, and only through [py-nationalgrid](https://github.com/virtitnerd/py-nationalgrid).**
-  No other services, analytics or update checks. If National Grid changes its API, the fix belongs in the library;
-  here we only bump the pinned version in `manifest.json`.
-- **No telemetry, ever.** Not in the integration, its dependencies, the workflows or the scripts: no analytics,
-  usage reporting, crash reporting or tracking. Every workflow sets `GH_TELEMETRY: "false"` and `DO_NOT_TRACK: "1"`
-  for the whole run (`tests/test_release.py` checks it); check any new dependency or action for telemetry before
-  adding it.
-- **Never rename an ID people depend on.** The statistic IDs (`nationalgrid:<service point>_energy`, `_return`,
-  `_cost`, `_compensation`) are what users pick in their Energy dashboard, and the sensors' unique IDs
-  (`<service point>_power` and so on) keep their entity IDs and history. Renaming either silently breaks
-  existing setups.
-- **Running totals must always add up.** Every statistic row carries a running total. Any change that rewrites
-  past hours must rewrite every row after them too (`_stored_hours` and `_build_rows` in `coordinator.py` already do this).
-- **Do hour math in UTC.** Adding an hour in local time skips the repeated hour when daylight saving time ends.
-  Use `_hour()` in `coordinator.py`.
-
-## Where things live
-
-The [Development](docs/Development.md) page has the full file map. The usual places to make a change:
-
-| To change | Look in |
-|---|---|
-| Timings: poll interval, how far back the daily correction reaches, retry delays | `const.py` |
-| How usage is fetched and written to the Energy dashboard statistics | `coordinator.py`: `_update_meter` and its seven step methods |
-| How cost rates are worked out from bills | `coordinator.py`, `_update_rates` and `rate` |
-| Which meters are included | `coordinator.py`, `_find_meters` |
-| The sensors | `sensor.py`, with their names in `translations/en.json` (under `entity.sensor.<key>`) |
-| The setup and re-authentication forms | `config_flow.py`, with their text in `translations/en.json` |
-| The icon | `brand/icon.png` (256×256) and `brand/icon@2x.png` (512×512), drawn from `docs/images/icon.svg` |
-
-**Rebuilding everyone's history:** if a change means stored hours are wrong (not just future ones), bump
-`HISTORY_VERSION` in `const.py`. Every installation then re-imports its full history once after updating.
+Thanks for helping. This page is for anyone changing the code: how to check a change, the standards every change
+keeps, how to write commits, and how a release is made. [Development](docs/Development.md) explains how the code
+works and where things live.
 
 ## Checking a change
 
-You need Python 3.13 or newer (Home Assistant 2026.11 itself runs on 3.14, which is what the workflows use). Nothing
-else is needed for the simulation; `ruff` is the only tool to install.
+Everything runs on Python 3.14, the version Home Assistant 2026.11 runs on.
 
-| Command | When |
-|---|---|
-| `ruff check custom_components tests` and `ruff format custom_components tests` | every change |
-| `python3 tests/test_integration.py` | every change (takes a few seconds) |
-| `python3 tests/test_bad_data.py` | any change to `coordinator.py` or `sensor.py` |
-| `python3 tests/test_release.py` | any change to `scripts/` or the release workflows |
-| `python3 scripts/build_package.py` | before a release: builds `dist/nationalgrid.zip` and its `SHA256SUMS`, and checks the zip installs |
+```sh
+python -m pip install --require-hashes --only-binary=:all: -r requirements-ci.txt
+python -m pip install -r requirements_test.txt
+ruff check && ruff format --check
+pytest
+python3 scripts/build_package.py
+```
 
-The simulation runs the real integration code against stand-ins for Home Assistant (`tests/stubs.py`) and a fake
-National Grid, polling every 15 minutes for nine days through a daylight saving change, outages, a Home Assistant
-restart and a new bill. It checks every stored hour against the true usage and prints `all checks passed` when
-all is well. When you fix a bug, add the situation that caused it to the scenario so it stays fixed.
-
-Gitea's runner runs `ruff`, the simulation, the release tests and the zip build on every push
-(`.gitea/workflows/test.yml`). On GitHub the same checks run plus Home Assistant's `hassfest` and the Marketplace's
-own checks, which come from GitHub and can only run there. [tests/README.md](tests/README.md) lists what each test
-checks.
-
-Code style: `ruff` settles formatting and import order (see `pyproject.toml`). Every function and class has a
-docstring, and comments say why, not what.
-
-## Documentation
-
-[README.md](README.md) is the front page, and every other page lives in [`docs/`](docs). When a change alters
-something a page describes, update that page in the same commit.
+`scripts/install_checks.sh` and `scripts/check.sh` do exactly that, and are what every workflow runs, on Gitea and
+on GitHub. If your Python is older, use `uv venv -p 3.14 .venv`, `uv pip install --python .venv -r
+requirements_test.txt`, and run `.venv/bin/pytest`. Home Assistant's hassfest and the Marketplace's HACS action run
+only on GitHub, after a push.
 
 ## Standards for every change
 
 - **Readable over clever.** Write code a newcomer can follow on the first read. Prefer a few plain lines with a named
-  variable to a dense one-liner, a nested conditional expression, or a trick that needs a comment to decode.
-- **Comment the why.** Every function and class has a docstring. Comments explain why the code does something
-  non-obvious (a quirk of the device or service, a Home Assistant rule, a deliberate trade-off), not what each line
-  does.
-- **Keep names consistent.** Follow the names already used in the integration: the same words for
-  the same things, Home Assistant's conventions for entities and config entries, `snake_case` for Python names and
-  `camelCase` for JavaScript.
-- **Keep the docs in step.** When you change a function, class or behaviour, update its docstring, its comments and the
-  pages under `docs/` (and the README) that describe it in the same commit.
-- **Keep the tests green.** Every change keeps existing behaviour and passes all of the tests. When you
-  fix a bug, add the situation that caused it to the tests so it stays fixed.
-- **No new dependencies without approval.** Don't add a third-party library (to a `manifest.json`, a
-  `requirements.txt` or CI) without asking in an issue first. This page says what it already depends on and why.
+  variable to a dense one-liner or a nested conditional expression.
+- **Comment the why.** Every function and class has a docstring. Comments explain non-obvious reasons (a quirk of
+  National Grid's data, a Home Assistant rule, a deliberate trade-off), not what each line does.
+- **Consistent names.** The same words for the same things, Home Assistant's conventions for entities and config
+  entries, `snake_case` in Python.
+- **Docs in step.** README, `docs/`, docstrings, comments and `CHANGELOG.md` change in the same commit as the code
+  they describe. `docs/Privacy.md` lists every host the integration contacts.
+- **Tests green, behaviour kept.** Every bug fix adds the situation that caused it as a test.
+- **No new dependencies without approval.** Not in `manifest.json`, the test requirements or CI. Ask in an issue
+  first. The integration needs only py-nationalgrid.
+- **No telemetry, ever.** Not in the integration, its dependencies, the workflows or the scripts. Every workflow sets
+  `GH_TELEMETRY: "false"` and `DO_NOT_TRACK: "1"` (`tests/test_release.py` checks it); check any new tool, action or
+  dependency for telemetry, turn it off, and add it to the table in `docs/Privacy.md`.
+- **Validate everything from National Grid.** A value that isn't a finite number is skipped; one bad record never
+  fails the whole update. Never log credentials, account numbers or raw replies: errors are logged by type and HTTP
+  status only.
+- **Never rename an ID people depend on.** The statistic IDs (`nationalgrid:<service point>_energy`, `_return`,
+  `_cost`, `_compensation`), the sensors' unique IDs (`<service point>_power` and so on) and translation keys keep
+  people's dashboards and history. Changing one is a breaking change.
+- **Running totals must always add up.** Any change that rewrites past hours rewrites every row after them too, and
+  hour math is done in UTC (`_hour()` in `coordinator.py`).
 
 ### Test layout
 
-The tests use these names:
+Tests use pytest with pytest-homeassistant-custom-component, which runs a real Home Assistant in the test process:
 
-```
+```text
 tests/
-  stubs.py                stand-ins for Home Assistant and the libraries the integration uses
-  test_integration.py     the real integration against the stand-ins and a fake device or service
-  test_<subject>.py       any other checks (test_engine.py, test_blueprint.py, test_live_proxy.py)
-  test_<subject>_soak.py  a long simulation: it takes a length as an argument, and CI runs a short one
-  fake_<service>.py       a fake device or service, when it's too big to live inside the test
-  requirements.txt        what the tests need beyond Python, if they need anything
+  conftest.py              fixtures: custom integrations and the recorder on, the fake National Grid, a config entry
+  fake_national_grid.py    the fake National Grid, answering like py-nationalgrid
+  fixtures/                National Grid replies (JSON)
+  test_init.py             setup, unload, retries, re-authentication, meters added and removed
+  test_config_flow.py      every flow and error path
+  test_sensor.py           every entity
+  test_diagnostics.py      the download, redacted
+  test_<subject>.py        everything else (the simulation, bad data, translations)
+  test_release.py          the release scripts, the workflows' rules, the minimum Home Assistant version
 ```
 
-Every `test_*.py` is a plain script, not a pytest suite: run it with `python3` from the repository root, and it
-exits non-zero if any check fails.
+Set the integration up the way Home Assistant does (`MockConfigEntry(...).add_to_hass(hass)`, then
+`hass.config_entries.async_setup`), read entities through `hass.states`, and fake National Grid by patching the
+client, never with real network access.
 
 ### The Marketplace
 
-`hacs.json` at the root is the Marketplace's file: the name it lists and the oldest Home Assistant version the
-integration works with. The integration targets only the latest Home Assistant release: when a new one comes out,
-raise that version to it, keep it in step with the README's requirements, and remove anything kept only for older
-versions rather than adding compatibility code.
+`hacs.json` is the Marketplace's file: the name it lists and the oldest Home Assistant it installs on,
+`"homeassistant": "2026.11.0"`. That version is written down in four places that must agree: `hacs.json`, the
+README's **Needs** line, the one in `docs/Installation.md`, and this section; `tests/test_release.py` checks them.
+`hacs.json` doesn't set `zip_release`: the Marketplace installs `custom_components/nationalgrid/` from the tagged
+source, and the release zip is for installing by hand.
+
+### Only the latest Home Assistant
+
+The integration targets only the current Home Assistant release. When a new one comes out, raise the minimum
+everywhere above, remove anything kept only for older versions rather than adding compatibility code, and opt in to
+new Home Assistant behaviour straight away (such as the in-place entity ID change in `entity.py`).
 
 ## Commits
 
-Use [Conventional Commits](https://www.conventionalcommits.org/): a type, an optional scope, then a short summary in
-the imperative.
+[Conventional Commits](https://www.conventionalcommits.org/), imperative, lower case after the type: `feat`, `fix`,
+`ci`, `docs`, `refactor`, `test` or `chore`. A breaking change adds `!` after the type and a `BREAKING CHANGE:`
+paragraph. A release commit ends its subject with `, release <version>`:
 
+```text
+fix: keep the last value when National Grid is briefly unreachable, release 2026.12.3
+
+The sensors no longer go unknown for one poll after a timeout:
+- the coordinator keeps its last reads when only the real-time feed fails
+- a test covers a timeout between two good polls
 ```
-feat: add a diagnostics download
-fix: keep the last value when the service is briefly unreachable
-refactor: split the coordinator's update into steps
-docs: explain the safety settings
-test: cover a reply with a missing field
-chore: update the CI actions
-```
+
+No trailers, except `Co-authored-by:` for a contributor whose work is applied.
 
 ## Releasing
 
-Gitea is the main copy of this repository. It push-mirrors to GitHub, which is the public copy: the Marketplace
-installs from GitHub's releases, so every link in the docs and release notes points there.
+Gitea is the main copy of this repository. It push-mirrors to GitHub, the public copy the Marketplace installs from,
+so every link in the docs and release notes points at GitHub.
 
-1. Bump `version` in `custom_components/nationalgrid/manifest.json`. Versions go up together: there is only this
-   one.
-2. Add the release to the top of [CHANGELOG.md](CHANGELOG.md), under a heading `## X.Y.Z (date)` (move what's under
-   `## Unreleased` into it).
-3. Run the checks above.
-4. Commit and push to Gitea, then publish with Gitea's **Release** workflow (`.gitea/workflows/release.yml`),
-   either way:
-   - **Actions → Release → Run workflow**, and enter the version without the `v` (for example `1.2.1`). It
-     creates the tag `v1.2.1` on the commit it releases.
-   - or push a version tag: `git tag v1.2.1 && git push origin v1.2.1`.
+**Versions are dates:** `YYYY.M.D`, the release date in US Eastern time, with no leading zeros (`2026.1.5`, not
+`2026.01.05`). A second release on the same day adds a fourth number from 2: `2026.11.29.2`. There are no
+pre-releases or suffixes (`-R2` or `-beta` would sort below the plain version in Home Assistant and the Marketplace).
+The only version number is in `manifest.json`. The changelog's headings before the switch (`## 1.3.4 (2026-11-26)`)
+stay as they were.
 
-   The workflow checks the version matches the manifest and `CHANGELOG.md` (`scripts/release_notes.py`), runs every
-   check, builds `nationalgrid.zip` and checks it installs as `custom_components/nationalgrid/`
-   (`scripts/build_package.py`), and publishes the release on Gitea with the zip and notes: install steps, then that
-   version's changelog section (`scripts/publish_gitea_release.py`). A version with a suffix (`-beta`) is published
-   as a pre-release. If any check fails, nothing is published. Running it again for the same version updates the
-   release and replaces its zip.
+To cut a release:
 
-5. Gitea's push mirror then sends the commits and the new tag to GitHub, at its next push (every 8 hours). Every push
-   from it starts GitHub's own **Release** workflow (`.github/workflows/release.yml`), which publishes each version
-   tag that has no GitHub release yet: the same checks, then the same files (the builds are repeatable, byte for
-   byte), title and notes, so GitHub's releases match Gitea's. The Marketplace picks it up from GitHub. If GitHub is
-   down, the mirror catches up later; the Gitea release is already done. Don't make releases or tags on GitHub
-   itself: the mirror deletes tags Gitea doesn't have, and GitHub follows Gitea on its own.
+1. Make the change, with its docs and tests.
+2. Bump `version` in `custom_components/nationalgrid/manifest.json`.
+3. Add `## <version>` at the top of [CHANGELOG.md](CHANGELOG.md) (moving anything under `## Unreleased` into it):
+   user-facing bullets first, developer-only changes under `### Repository`.
+4. Run every check above.
+5. Commit on `main` (`..., release <version>`), and tag it: `git tag -a v<version> -m "NG <version>"`.
+6. Push both to Gitea: `git push origin main v<version>`. Push `main` with (or before) the tag, never the tag alone.
 
-The Gitea workflows use no actions (`actions/checkout` and the like download from GitHub): each job runs in a plain
-image from Docker Hub (`python:3.14-bookworm`) and fetches the code from Gitea with git, so testing and releasing
-keep working when GitHub can't be reached. Only `ruff` comes from PyPI. When the runner's jobs can't reach Gitea at
-its public address (a runner on the same Docker network as Gitea, say), set an Actions variable `GITEA_INTERNAL_URL`
-to the address they can reach (`http://gitea-server:3000`); both workflows and the publish script use it.
+Then:
 
-Keep every tag on Gitea: the push mirror makes GitHub's tags match Gitea's, so a tag missing from Gitea is deleted on
-GitHub, and the GitHub release on it turns into a draft.
+- Gitea's **Release** workflow (`.gitea/workflows/release.yml`) checks the tag is a date version that matches the
+  manifest and the changelog, runs every check, builds `nationalgrid.zip` and `SHA256SUMS`, and publishes the Gitea
+  release (title `V<version>`, notes from the changelog). **Actions → Release → Run workflow** with the version does
+  the same and creates the tag.
+- Gitea's push mirror (on push, and every 8 hours) carries the commits and the tag to GitHub. Every mirror push starts
+  GitHub's **Release** workflow, which publishes each version tag that has no GitHub release yet, oldest first, with
+  the same files, title and notes. That's what the Marketplace offers as an update.
+
+**Doc-only changes are not released.** A change that touches only documentation (README, `docs/`, the root `.md`
+files) is a plain `docs: ...` commit on `main`, with no version bump and no tag; worthwhile ones get a bullet under
+`## Unreleased` → `### Repository` in the changelog. If a change touches docs and anything else, it's a release.
+
+**Pinning.** GitHub actions are pinned by full commit SHA with the tag (or branch and date) in a comment, the Gitea
+image by digest, ruff by version and wheel hashes (`requirements-ci.txt`), and the test package exactly
+(`requirements_test.txt`). To update one, look up the new SHA, digest or hashes, read what changed (including any
+telemetry), replace every occurrence (`grep -rn` the old value) and ship it as a maintenance release.
+
+**Keep every tag on Gitea.** The push mirror makes GitHub's tags match Gitea's, so a tag deleted on Gitea is deleted
+on GitHub too and its release turns into a draft. Never move or delete a pushed tag; fix forward with a new release.
+Never make tags or releases on GitHub itself.
+
+**A release doesn't appear on GitHub?** Check that the mirror has synced (Gitea: **Settings → Repository → Mirror
+settings → Synchronize now**), then GitHub's **Release** workflow run; **Run workflow** there publishes every
+missing release. A draft left on a tag is deleted and published again.
 
 ## Reporting bugs
 
-Open an issue with your Home Assistant version, the integration's version, what you did and what you expected.
-The log helps: **Settings → System → Logs**, search for `nationalgrid`. Remove your email, account and meter
-numbers before posting.
+[Open an issue](https://github.com/soullink9/HA-Marketplace-National-Grid/issues/new/choose) with your Home Assistant
+version, the integration's version, the steps that make it happen and the log (**Settings → System → Logs**, search
+for `nationalgrid`), or the diagnostics download. Remove your email, account and meter numbers from anything you
+post.
 
 Please follow the [Code of Conduct](CODE_OF_CONDUCT.md).

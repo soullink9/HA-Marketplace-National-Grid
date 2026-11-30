@@ -1,0 +1,5 @@
+[
+  { "readFromDate": "2026-09-30T00:00:00", "readDate": "2026-10-30T00:00:00", "totalKwh": 500, "totalCharges": 150.0 },
+  { "readFromDate": "2026-08-31T00:00:00", "readDate": "2026-09-30T00:00:00", "totalKwh": 500, "totalCharges": 125.0 },
+  { "readFromDate": "2026-07-31T00:00:00", "readDate": "2026-08-31T00:00:00", "totalKwh": 500, "totalCharges": 100.0 }
+]

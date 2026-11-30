@@ -2,9 +2,9 @@
 # release zip.
 #
 # It uses no actions: actions/checkout, setup-python and the like are downloaded from GitHub, so a GitHub outage
-# would stop every run. Instead each job runs in a plain image from Docker Hub that already has what it needs,
-# and gets the code from Gitea with git. (Home Assistant's hassfest and the Marketplace's own checks come from
-# GitHub, so they stay in .github/workflows/ and run on the GitHub copy.)
+# would stop every run. Instead the job runs in a plain Python image from Docker Hub, pinned by digest, and gets
+# the code from Gitea with git. Every check is a script in scripts/, shared with GitHub's workflows. (Home
+# Assistant's hassfest and the Marketplace's own checks come from GitHub, so they run only on the GitHub copy.)
 #
 # Gitea only reads .gitea/workflows when it exists, so GitHub's workflows in .github/ never run here.
 name: Test
@@ -14,26 +14,34 @@ on:
     branches: ["**"]
   pull_request:
 
-# No telemetry from any tool a step runs: GH_TELEMETRY for the GitHub CLI (on by default),
-# DO_NOT_TRACK for any other tool that honours it. tests/test_release.py checks every workflow sets both.
+# Gitea's runner otherwise uses sh inside containers, where pipefail and [[ ]] silently break.
+defaults:
+  run:
+    shell: bash
+
+# Gitea versions without workflow permissions ignore this key: then set the repository's default Actions token to
+# read-only, and give the release job a RELEASE_TOKEN that can only create releases.
+permissions:
+  contents: read
+
 env:
+  # No telemetry from any tool a job runs (gh's opt-out, and DO_NOT_TRACK for the rest). Checked by test_release.py.
   GH_TELEMETRY: "false"
   DO_NOT_TRACK: "1"
+  PUBLIC_REPOSITORY: soullink9/HA-Marketplace-National-Grid
   # Gitea's address as the job containers can reach it, if that isn't its public address (ROOT_URL): for a runner
   # next to Gitea, e.g. http://gitea-server:3000. Set it once as an Actions variable on your user or organisation.
   GITEA_INTERNAL_URL: ${{ vars.GITEA_INTERNAL_URL }}
 
 jobs:
   tests:
-    # Home Assistant 2026.11 runs on Python 3.14 and supports nothing older, so that's what the tests run on
+    # Home Assistant 2026.11 runs on Python 3.14 and supports nothing older, so that's what the checks run on.
     runs-on: ubuntu-latest
-    # Read-only: the job's token is only used to fetch the code, and never reaches the steps after that (it isn't
-    # kept in the checkout). No release token is ever given to a test job.
-    permissions:
-      contents: read
     container:
-      image: python:3.14-bookworm
+      image: python:3.14-trixie@sha256:40bc16b613d4d54b03d301542b3123b855b167a66436bfdc91004e46d3a64043 # 3.14-trixie
     steps:
+      # The one step that can't live in scripts/: the scripts arrive with the code. The token goes to git only through
+      # this step's environment, never on the command line or into .git/config.
       - name: Get the code
         env:
           TOKEN: ${{ secrets.GITEA_TOKEN }}
@@ -47,17 +55,8 @@ jobs:
           git checkout -q FETCH_HEAD
           git log -1 --format='Testing %h %s'
 
-      - name: Install what the checks need (from PyPI)
-        run: pip install --no-cache-dir ruff
+      - name: Install what the checks need (from PyPI, pinned)
+        run: scripts/install_checks.sh
 
-      - name: Lint and format (ruff)
-        run: ruff check && ruff format --check
-
-      - name: Tests
-        run: |
-          python3 tests/test_integration.py &&
-            python3 tests/test_bad_data.py &&
-            python3 tests/test_release.py
-
-      - name: Build nationalgrid.zip, and check it installs as custom_components/nationalgrid/
-        run: python3 scripts/build_package.py
+      - name: Lint, tests, and build and check nationalgrid.zip
+        run: scripts/check.sh

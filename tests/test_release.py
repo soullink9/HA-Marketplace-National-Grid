@@ -1,8 +1,16 @@
-"""Release scripts: the version check and notes (scripts/release_notes.py), building and checking the zip
-(scripts/build_package.py, scripts/check_package.py), and publishing on Gitea (scripts/publish_gitea_release.py)
-against a fake Gitea server. These run in both release workflows, so a mistake here would stop or spoil a release.
+"""The release side of the project: the release scripts (scripts/), the workflows' rules, and the places that
+must agree with each other.
 
-Run:  python3 tests/test_release.py   (Python's standard library only; prints PASS/FAIL per check)
+- release_notes.py: the tag must be a date version and match manifest.json and CHANGELOG.md; the notes give the
+  zip's address and absolute links.
+- build_package.py and check_package.py: the zip is repeatable byte for byte, and every broken zip is refused.
+- publish_gitea_release.py: against a fake Gitea server, including where the token may be sent and which files
+  may be uploaded.
+- plan_github_releases.py: which releases GitHub still needs, oldest first, and which one is Latest.
+- The workflows: no telemetry, bash as the shell, nothing from GitHub in Gitea's, everything pinned.
+- The minimum Home Assistant version is the same everywhere it's written down.
+
+These scripts run in both release workflows, so a mistake here would stop or spoil a release.
 """
 
 import hashlib
@@ -15,11 +23,11 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import zipfile
 
-sys.dont_write_bytecode = True  # keep __pycache__ out of the repository (and out of the zip built below)
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import build_package  # noqa: E402,I001  (scripts/ is put on the path just above)
@@ -31,153 +39,158 @@ import release_notes  # noqa: E402
 DOMAIN = "nationalgrid"
 REPO = "soullink9/HA-Marketplace-National-Grid"
 ZIP = f"{DOMAIN}.zip"
-FAILURES = []
-TMP = Path(tempfile.mkdtemp())
 VERSION = json.loads((ROOT / "custom_components" / DOMAIN / "manifest.json").read_text())["version"]
+WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml")) + sorted(
+    (ROOT / ".gitea" / "workflows").glob("*.yml")
+)
 
 
-def check(ok, message):
-    """Print one result and remember failures."""
-    print(("PASS " if ok else "FAIL ") + message)
-    if not ok:
-        FAILURES.append(message)
+def run_script(name, *args, cwd=None, env=None):
+    """Run one of the scripts as the workflows do."""
+    return subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / name), *map(str, args)],
+        capture_output=True,
+        text=True,
+        cwd=cwd,
+        env=env,
+    )
 
 
-# --- release_notes.py: the tag must match every version in the project, and the notes give the zip's address ---
-def notes_script(tag, root=ROOT):
-    """Run release_notes.py (from `root`, a copy of the repository when a test changes files) for a tag."""
-    notes = TMP / "notes.md"
+# --- release_notes.py ----------------------------------------------------------------------------------------
+def repository_copy(tmp_path):
+    """The files release_notes.py reads, copied somewhere a test can change them."""
+    for path in ["scripts/release_notes.py", "CHANGELOG.md", "hacs.json", f"custom_components/{DOMAIN}/manifest.json"]:
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / path, tmp_path / path)
+    return tmp_path
+
+
+def notes_for(tag, tmp_path, root=ROOT):
+    """Run release_notes.py (from `root`) for a tag; returns (exit code, stdout, stderr, notes)."""
+    notes = tmp_path / "notes.md"
     result = subprocess.run(
         [sys.executable, str(root / "scripts" / "release_notes.py"), tag, REPO, str(notes)],
         capture_output=True,
         text=True,
     )
-    return result.returncode, result.stdout, result.stderr
+    return result.returncode, result.stdout, result.stderr, notes.read_text() if notes.exists() else ""
 
 
-def repository_copy():
-    """The files release_notes.py reads, copied somewhere a test can change them."""
-    copy = Path(tempfile.mkdtemp(dir=TMP))
-    paths = ["scripts/release_notes.py", "CHANGELOG.md", f"custom_components/{DOMAIN}/manifest.json"]
-    paths += [path for path, _ in release_notes.VERSION_FILES]
-    for path in paths:
-        (copy / path).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / path, copy / path)
-    return copy
+def test_version_is_a_date():
+    """manifest.json carries a date version (YYYY.M.D, no leading zeros, optional same-day number)."""
+    assert release_notes.VERSION_TAG.fullmatch(f"v{VERSION}"), VERSION
 
 
-def test_notes():
-    """The version check, the notes and the release's title."""
-    code, out, err = notes_script(f"v{VERSION}")
-    notes = (TMP / "notes.md").read_text() if code == 0 else ""
-    check(
-        code == 0 and f"title={release_notes.release_title(VERSION)}" in out and "prerelease=false" in out,
-        f"the integration's own version: notes written, title and pre-release given to the workflow ({out.strip()!r} {err.strip()!r})",
-    )
-    zip_url = f"https://github.com/{REPO}/releases/download/v{VERSION}/{ZIP}"
-    check(
-        zip_url in notes and "Marketplace" in notes,
-        "notes say how to install: the Marketplace, or the zip's own address",
-    )
-    check(
-        "## What's in it" in notes and release_notes.changelog_section(VERSION) is not None,
-        "…then that version's changelog",
-    )
-    check(
-        not re.search(r"\]\((?!https?:|#)", notes),
-        "every link in the notes is absolute, so it works on the release page",
-    )
-    check(notes_script(f"V{VERSION}")[0] == 0, "a capital V works too")
+def test_notes(tmp_path):
+    """The integration's own version: notes written, with the install steps, the changelog and absolute links."""
+    code, out, err, notes = notes_for(f"v{VERSION}", tmp_path)
+    assert code == 0, err
+    assert out == f"title=V{VERSION}\n"
+    assert f"https://github.com/{REPO}/releases/download/v{VERSION}/{ZIP}" in notes and "Marketplace" in notes
+    assert "## What's in it" in notes and release_notes.changelog_section(VERSION) in notes
+    assert not re.search(r"\]\((?!https?:|#)", notes), "a relative link would break on the release page"
+    assert notes_for(f"V{VERSION}", tmp_path)[0] == 0  # a capital V works too
 
-    code, _, err = notes_script("v9.9.9")
-    check(code != 0 and "isn't the integration's version" in err, f"another version: refused ({err.strip()})")
 
-    copy = repository_copy()
-    manifest = copy / "custom_components" / DOMAIN / "manifest.json"
-    data = json.loads(manifest.read_text())
-    data["version"] = "9.9.9"
-    manifest.write_text(json.dumps(data))
-    code, _, err = notes_script("v9.9.9", copy)
-    if release_notes.VERSION_FILES:
-        check(code != 0 and "disagree" in err, f"one version changed and not the others: refused ({err.strip()[:90]})")
-    else:
-        check(
-            code != 0 and "no section for 9.9.9" in err, f"a version with no changelog section: refused ({err.strip()})"
-        )
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "v1.3.4",
+        "v2026.01.05",
+        "v2026.11.29.1",
+        "v2026.13.1",
+        "v2026.11.32",
+        "v2026.11.29-R2",
+        "2026.11.29",
+        "v2026.11.29.02",
+        "v2026.11.29 ",
+        "v2026.11.29;rm",
+        "v26.11.29",
+    ],
+)
+def test_tags_refused(tag, tmp_path):
+    """Anything but a strict date version is refused before it can reach a file name or an API."""
+    code, _, err, _ = notes_for(tag, tmp_path)
+    assert code != 0 and "date version" in err
 
-    copy = repository_copy()
+
+def test_tag_must_match_manifest_and_changelog(tmp_path):
+    """Another version, or one without its own changelog section, is refused."""
+    code, _, err, _ = notes_for("v2030.1.1", tmp_path)
+    assert code != 0 and "isn't the integration's version" in err
+
+    copy = repository_copy(tmp_path / "repo")
     changelog = copy / "CHANGELOG.md"
-    changelog.write_text(changelog.read_text().replace(f"## {VERSION} ", f"## {VERSION}-beta ", 1))
-    code, _, err = notes_script(f"v{VERSION}", copy)
-    check(
-        code != 0 and "no section" in err,
-        f"only a {VERSION}-beta section: {VERSION} isn't taken for it ({err.strip()})",
-    )
-
-    check(
-        release_notes.release_title("1.3.0-beta") == "V1.3.0 Beta" and release_notes.release_title("1.2.0") == "V1.2.0",
-        "release titles: V1.3.0 Beta, V1.2.0",
-    )
+    changelog.write_text(changelog.read_text().replace(f"## {VERSION}\n", f"## {VERSION}.2\n", 1))
+    code, _, err, _ = notes_for(f"v{VERSION}", tmp_path, copy)
+    assert code != 0 and "no section" in err  # 2026.11.29 doesn't take 2026.11.29.2's section
 
 
-# --- build_package.py and check_package.py: what installs as custom_components/<domain>/ ---------------------
-def make_zip(name, files):
+def test_version_order():
+    """Versions sort by number, part by part, with a same-day release after the first of that day."""
+    tags = ["v2026.11.29.10", "v2026.12.1", "v2026.11.29", "v2026.11.9", "v2026.11.29.2"]
+    assert sorted(tags, key=release_notes.version_key) == [
+        "v2026.11.9",
+        "v2026.11.29",
+        "v2026.11.29.2",
+        "v2026.11.29.10",
+        "v2026.12.1",
+    ]
+
+
+# --- build_package.py and check_package.py --------------------------------------------------------------------
+def make_zip(path, files):
     """A zip with the given {name: content}."""
-    path = TMP / name
     with zipfile.ZipFile(path, "w") as archive:
         for member, data in files.items():
             archive.writestr(member, data)
     return path
 
 
-def built_files():
+@pytest.fixture(scope="module")
+def built():
     """The real build's files, as {name: bytes}, to make broken copies of."""
-    with zipfile.ZipFile(ROOT / "dist" / ZIP) as archive:
+    zip_path = build_package.build()
+    with zipfile.ZipFile(zip_path) as archive:
         return {name: archive.read(name) for name in archive.namelist()}
 
 
-def test_package():
-    """The real build passes; every kind of broken zip is refused."""
-    first = build_package.build()
-    first_bytes = first.read_bytes()
-    check(check_package.problems_in(first) == [], f"the real build: dist/{ZIP} passes the install check")
-    check(build_package.build().read_bytes() == first_bytes, "building again gives the same zip, byte for byte")
+def test_real_build(built):
+    """The real build passes the install check, is repeatable byte for byte, and dist/ holds only the release files."""
+    first = (ROOT / "dist" / ZIP).read_bytes()
+    assert check_package.problems_in(ROOT / "dist" / ZIP) == []
+    assert build_package.build().read_bytes() == first
     sums = (ROOT / "dist" / build_package.CHECKSUMS).read_text()
-    check(
-        sums == f"{hashlib.sha256(first_bytes).hexdigest()}  {ZIP}\n"
-        and sorted(path.name for path in (ROOT / "dist").iterdir()) == sorted([ZIP, build_package.CHECKSUMS]),
-        f"dist/ holds the zip and a {build_package.CHECKSUMS} in sha256sum's format, nothing else",
-    )
-    good = built_files()
-    check(all(name.startswith(f"{DOMAIN}/") for name in good), f"everything is inside {DOMAIN}/")
-    check(not any("__pycache__" in name for name in good), "no __pycache__ in the zip")
+    assert sums == f"{hashlib.sha256(first).hexdigest()}  {ZIP}\n"
+    assert sorted(path.name for path in (ROOT / "dist").iterdir()) == sorted([ZIP, build_package.CHECKSUMS])
+    assert all(name.startswith(f"{DOMAIN}/") for name in built)
+    assert not any("__pycache__" in name for name in built)
+    assert f"{DOMAIN}/LICENSE" in built
 
-    flat = {name.split("/", 1)[1]: data for name, data in good.items()}
-    check(check_package.problems_in(make_zip("flat.zip", flat)) != [], f"files not inside {DOMAIN}/: refused")
-    (TMP / "page.zip").write_text("<html>release page</html>")
-    check(check_package.problems_in(TMP / "page.zip") != [], "a web page saved as .zip: refused")
-    old = dict(good)
-    manifest = json.loads(old[f"{DOMAIN}/manifest.json"])
-    manifest["version"] = "0.0.1"
-    old[f"{DOMAIN}/manifest.json"] = json.dumps(manifest)
-    problems = check_package.problems_in(make_zip("old.zip", old))
-    check(any("rebuild" in problem for problem in problems), "a zip of another version: refused")
-    leftovers = {**good, f"{DOMAIN}/__pycache__/const.cpython-314.pyc": b"\0"}
-    check(check_package.problems_in(make_zip("cache.zip", leftovers)) != [], "a zip with __pycache__ in it: refused")
-    missing = {name: data for name, data in good.items() if name != f"{DOMAIN}/brand/icon.png"}
-    check(check_package.problems_in(make_zip("noicon.zip", missing)) != [], "a zip without the icon: refused")
-    unsafe = {**good, f"{DOMAIN}/../evil.py": b""}
-    check(check_package.problems_in(make_zip("unsafe.zip", unsafe)) != [], "a path climbing out with ..: refused")
-    wrong_domain = dict(good)
+
+def broken_zips(good):
+    """Every kind of broken zip, by what's wrong with it."""
     manifest = json.loads(good[f"{DOMAIN}/manifest.json"])
-    manifest["domain"] = "something_else"
-    wrong_domain[f"{DOMAIN}/manifest.json"] = json.dumps(manifest)
-    check(
-        check_package.problems_in(make_zip("domain.zip", wrong_domain)) != [], "a manifest for another domain: refused"
-    )
+    yield "files not inside the folder", {name.split("/", 1)[1]: data for name, data in good.items()}
+    yield "another version", {**good, f"{DOMAIN}/manifest.json": json.dumps({**manifest, "version": "2020.1.1"})}
+    yield "another domain", {**good, f"{DOMAIN}/manifest.json": json.dumps({**manifest, "domain": "other"})}
+    yield "__pycache__", {**good, f"{DOMAIN}/__pycache__/const.cpython-314.pyc": b"\0"}
+    yield "a path climbing out", {**good, f"{DOMAIN}/../evil.py": b""}
+    for missing in ("brand/icon.png", "brand/icon@2x.png", "LICENSE"):
+        yield f"no {missing}", {name: data for name, data in good.items() if name != f"{DOMAIN}/{missing}"}
+    yield "icon the wrong size", {**good, f"{DOMAIN}/brand/icon.png": good[f"{DOMAIN}/brand/icon@2x.png"]}
+    yield "icon that isn't a PNG", {**good, f"{DOMAIN}/brand/icon@2x.png": b"GIF89a" + b"\0" * 40}
 
 
-# --- publish_gitea_release.py against a fake Gitea ------------------------------------------------------------
+def test_broken_zips_refused(built, tmp_path):
+    """Each broken zip is refused, and so is a web page saved as .zip."""
+    for what, files in broken_zips(built):
+        assert check_package.problems_in(make_zip(tmp_path / "broken.zip", files)), what
+    (tmp_path / "page.zip").write_text("<html>release page</html>")
+    assert check_package.problems_in(tmp_path / "page.zip")
+
+
+# --- publish_gitea_release.py against a fake Gitea ---------------------------------------------------------------
 class FakeGitea(BaseHTTPRequestHandler):
     """Just enough of Gitea's release API: releases by tag, create, edit, delete and upload attachments."""
 
@@ -252,98 +265,118 @@ class FakeGitea(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PATCH = do_DELETE = handle_any
 
 
-def test_publish():
-    """Create, update, refuse: the Gitea side of a release."""
+@pytest.fixture
+def gitea(built, tmp_path, socket_enabled):
+    """A fake Gitea on loopback (so sockets are allowed here), the release files, notes, and a function that runs the publisher against it."""
+    FakeGitea.releases, FakeGitea.calls, FakeGitea.uploads, FakeGitea.next_id = {}, [], {}, 1
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeGitea)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    gitea_url = f"http://127.0.0.1:{server.server_port}"
+    url = f"http://127.0.0.1:{server.server_port}"
     files = [ROOT / "dist" / ZIP, ROOT / "dist" / build_package.CHECKSUMS]
-    files += [ROOT / "dist" / name for _, name in build_package.EXTRA_COPIES]
-    # The fake Gitea is plain http on loopback, which is only accepted as GITEA_INTERNAL_URL
+    notes = tmp_path / "notes.md"
+    notes.write_text("the notes")
+    # The fake Gitea is plain http on loopback, which is accepted as a local address
     env = {
         **os.environ,
         "GITHUB_SERVER_URL": "https://gitea.example.invalid",
-        "GITEA_INTERNAL_URL": gitea_url,
+        "GITEA_INTERNAL_URL": url,
         "GITHUB_REPOSITORY": "owner/repo",
         "RELEASE_TOKEN": "secret",
     }
-    notes_script(f"v{VERSION}")
-    notes = (TMP / "notes.md").read_text()
 
-    def run_publish(title, extra_env=None, upload=files):
-        command = [sys.executable, str(ROOT / "scripts" / "publish_gitea_release.py"), "v1.9.0", "abc123", title]
-        command += [str(TMP / "notes.md"), "false"] + [str(path) for path in upload]
-        return subprocess.run(command, env={**env, **(extra_env or {})}, capture_output=True, text=True)
-
-    result = run_publish("V1.9.0")
-    release = next(iter(FakeGitea.releases.values()), {})
-    check(
-        result.returncode == 0
-        and release.get("tag_name") == "v1.9.0"
-        and release.get("target_commitish") == "abc123"
-        and release.get("name") == "V1.9.0"
-        and release.get("body") == notes
-        and release.get("prerelease") is False,
-        f"new release: created with its tag on the released commit, title and notes ({result.stdout.strip()!r} {result.stderr.strip()!r})",
-    )
-    uploaded = {asset["name"]: FakeGitea.uploads[asset["id"]] for asset in release.get("assets", [])}
-    check(
-        sorted(uploaded) == sorted(path.name for path in files)
-        and all(uploaded[path.name][:2] == (path.read_bytes(), True) for path in files),
-        f'…and its files uploaded byte for byte, as Gitea\'s "attachment" field ({", ".join(sorted(uploaded))})',
-    )
-    check(uploaded.get(ZIP, (None, None, ""))[2] == "application/zip", "the zip is sent as application/zip")
-    check(
-        uploaded.get(build_package.CHECKSUMS, (None, None, ""))[2] == "text/plain", "SHA256SUMS is sent as text/plain"
-    )
-    check(all(auth == "token secret" for _, _, auth in FakeGitea.calls), "every call carries the token")
-
-    result = run_publish("V1.9.0 again")
-    check(
-        result.returncode == 0
-        and len(FakeGitea.releases) == 1
-        and release["name"] == "V1.9.0 again"
-        and sorted(asset["name"] for asset in release["assets"]) == sorted(path.name for path in files),
-        "run again for the same tag: the release is updated and its files replaced, not doubled",
-    )
-
-    result = run_publish("V1.9.0", {"RELEASE_TOKEN": "wrong"})
-    check(
-        result.returncode != 0 and "401" in result.stderr and "BODY-SHOULD-NOT-BE-PRINTED" not in result.stderr,
-        f"a token Gitea refuses: stops with the status, without printing Gitea's reply ({result.stderr.strip()[:80]})",
-    )
-    calls_before = len(FakeGitea.calls)
-    result = run_publish("V1.9.0 moved", {"GITHUB_REPOSITORY": "owner/moved"})
-    check(
-        result.returncode != 0 and len(FakeGitea.calls) == calls_before + 1 and release["name"] != "V1.9.0 moved",
-        f"Gitea answers with a redirect: not followed, so the token goes nowhere else ({result.stderr.strip()[:80]})",
-    )
-
-    # Where the token may be sent
-    calls_before = len(FakeGitea.calls)
-    refused = {
-        "public address over http": {"GITHUB_SERVER_URL": "http://8.8.8.8", "GITEA_INTERNAL_URL": ""},
-        "internal address over http to a public IP": {"GITEA_INTERNAL_URL": "http://8.8.8.8:3000"},
-        "a user name and password in the address": {"GITEA_INTERNAL_URL": "https://user:pw@gitea.example.com"},
-        "a query in the address": {"GITEA_INTERNAL_URL": "https://gitea.example.com/?x=1"},
-        "a fragment in the address": {"GITEA_INTERNAL_URL": "https://gitea.example.com/#x"},
-        "an address that isn't one": {"GITEA_INTERNAL_URL": "gitea.example.com"},
-        "another scheme": {"GITEA_INTERNAL_URL": "ftp://gitea.example.com"},
-    }
-    for what, extra_env in refused.items():
-        result = run_publish("V1.9.0", extra_env)
-        check(
-            result.returncode != 0 and "Not publishing" in result.stderr, f"{what}: refused ({result.stderr.strip()})"
+    def publish(title="V2026.11.29", extra_env=None, upload=files, tag="v2026.11.29"):
+        return run_script(
+            "publish_gitea_release.py", tag, "abc123", title, notes, *upload, env={**env, **(extra_env or {})}
         )
-    check(len(FakeGitea.calls) == calls_before, "…each before any call to Gitea")
 
-    result = run_publish("V1.9.0 local", {"GITHUB_SERVER_URL": gitea_url, "GITEA_INTERNAL_URL": ""})
-    check(
-        result.returncode == 0 and release["name"] == "V1.9.0 local",
-        "Gitea's own address is plain http on the runner's network, with no GITEA_INTERNAL_URL: published",
-    )
+    publish.url, publish.files = url, files
+    yield publish
+    server.shutdown()
 
-    # Names are looked up: http is fine when every address a name has is on the local network
+
+def the_release():
+    """The one release the fake Gitea holds (or an empty dict)."""
+    return next(iter(FakeGitea.releases.values()), {})
+
+
+def test_publish_creates_then_updates(gitea):
+    """A new release is created on the released commit with its files; running again updates it in place."""
+    result = gitea()
+    release = the_release()
+    assert result.returncode == 0, result.stderr
+    assert release["tag_name"] == "v2026.11.29" and release["target_commitish"] == "abc123"
+    assert release["name"] == "V2026.11.29" and release["body"] == "the notes" and release["prerelease"] is False
+    uploaded = {asset["name"]: FakeGitea.uploads[asset["id"]] for asset in release["assets"]}
+    assert sorted(uploaded) == sorted(path.name for path in gitea.files)
+    assert all(uploaded[path.name][:2] == (path.read_bytes(), True) for path in gitea.files)
+    assert uploaded[ZIP][2] == "application/zip" and uploaded[build_package.CHECKSUMS][2] == "text/plain"
+    assert all(auth == "token secret" for _, _, auth in FakeGitea.calls)
+
+    result = gitea("V2026.11.29 again")
+    assert result.returncode == 0 and len(FakeGitea.releases) == 1 and the_release()["name"] == "V2026.11.29 again"
+    assert sorted(asset["name"] for asset in the_release()["assets"]) == sorted(path.name for path in gitea.files)
+
+
+def test_publish_refusals(gitea, tmp_path):
+    """A refused token, a redirect, bad addresses, bad tags and stray files all stop the publisher safely."""
+    result = gitea(extra_env={"RELEASE_TOKEN": "wrong"})
+    assert result.returncode != 0 and "401" in result.stderr and "BODY-SHOULD-NOT-BE-PRINTED" not in result.stderr
+    calls = len(FakeGitea.calls)
+    result = gitea(extra_env={"GITHUB_REPOSITORY": "owner/moved"})
+    assert result.returncode != 0 and len(FakeGitea.calls) == calls + 1  # the redirect isn't followed
+
+    calls = len(FakeGitea.calls)
+    stray = tmp_path / "secrets.txt"
+    stray.write_text("not a release file")
+    refused = [
+        {"extra_env": {"GITHUB_SERVER_URL": "http://8.8.8.8", "GITEA_INTERNAL_URL": ""}},
+        {"extra_env": {"GITEA_INTERNAL_URL": "http://8.8.8.8:3000"}},
+        {"extra_env": {"GITEA_INTERNAL_URL": "https://user:pw@gitea.example.com"}},
+        {"extra_env": {"GITEA_INTERNAL_URL": "https://gitea.example.com/?x=1"}},
+        {"extra_env": {"GITEA_INTERNAL_URL": "https://gitea.example.com/#x"}},
+        {"extra_env": {"GITEA_INTERNAL_URL": "gitea.example.com"}},
+        {"extra_env": {"GITEA_INTERNAL_URL": "ftp://gitea.example.com"}},
+        {"upload": [*gitea.files, stray]},
+        {"upload": [tmp_path / "evil" / ZIP]},
+        {"upload": [*gitea.files, gitea.files[0]]},
+        {"tag": "v1.9.0"},
+        {"tag": "v2026.11.29-beta"},
+    ]
+    for case in refused:
+        result = gitea(**case)
+        assert result.returncode != 0 and "Not publishing" in result.stderr, case
+    assert len(FakeGitea.calls) == calls, "each refusal comes before any call to Gitea"
+
+    result = gitea(extra_env={"RELEASE_TOKEN": ""})
+    assert result.returncode != 0 and "RELEASE_TOKEN" in result.stderr
+    result = gitea(upload=[])
+    assert result.returncode != 0 and "Nothing to upload" in result.stderr
+
+
+def test_publish_to_local_gitea_address(gitea):
+    """Gitea's own address is plain http on the runner's network, with no GITEA_INTERNAL_URL: published."""
+    result = gitea("V2026.11.29 local", {"GITHUB_SERVER_URL": gitea.url, "GITEA_INTERNAL_URL": ""})
+    assert result.returncode == 0 and the_release()["name"] == "V2026.11.29 local"
+
+
+@pytest.mark.parametrize(
+    ("url", "accepted"),
+    [
+        ("https://gitea.example.com", True),
+        ("http://127.0.0.1:3000", True),
+        ("http://10.0.0.5", True),
+        ("http://[::1]:3000", True),
+        ("http://gitea-server:3000", True),
+        ("http://gitea.lan:3000", True),
+        ("http://gitea.home.arpa", True),
+        ("http://gitea.example.com", False),
+        ("http://split.example.com", False),
+        ("http://unknown.example.com", False),
+        ("http://8.8.8.8", False),
+    ],
+)
+def test_where_the_token_may_go(url, accepted, monkeypatch):
+    """http is fine only when every address a name has is on the local network."""
     dns = {
         "gitea.lan": ["192.168.1.10"],
         "gitea.home.arpa": ["fd00::10", "10.0.0.7"],
@@ -356,146 +389,110 @@ def test_publish():
             raise socket.gaierror("not found")
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 0)) for address in dns[host]]
 
-    real_getaddrinfo, socket.getaddrinfo = socket.getaddrinfo, fake_getaddrinfo
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
     try:
-        for url, expected in {
-            "https://gitea.example.com": True,
-            "http://127.0.0.1:3000": True,
-            "http://10.0.0.5": True,
-            "http://[::1]:3000": True,
-            "http://gitea-server:3000": True,
-            "http://gitea.lan:3000": True,
-            "http://gitea.home.arpa": True,
-            "http://gitea.example.com": False,
-            "http://split.example.com": False,
-            "http://unknown.example.com": False,
-            "http://8.8.8.8": False,
-        }.items():
-            try:
-                accepted = publish_gitea_release.checked_server(url, "GITHUB_SERVER_URL") == url
-            except ValueError:
-                accepted = False
-            check(accepted == expected, f"{url}: {'accepted' if expected else 'refused'}")
-    finally:
-        socket.getaddrinfo = real_getaddrinfo
-
-    # What may be uploaded
-    calls_before = len(FakeGitea.calls)
-    stray = TMP / "secrets.txt"
-    stray.write_text("not a release file")
-    renamed = TMP / "evil" / ZIP
-    for what, upload in {
-        "a file that isn't a release file": files + [stray],
-        "a release file that doesn't exist": [renamed],
-        "the same file named twice": files + files[:1],
-    }.items():
-        result = run_publish("V1.9.0", upload=upload)
-        check(
-            result.returncode != 0 and "Not publishing" in result.stderr, f"{what}: refused ({result.stderr.strip()})"
-        )
-    check(len(FakeGitea.calls) == calls_before, "…each before any call to Gitea")
-
-    result = run_publish("V1.9.0 inside", {"GITHUB_SERVER_URL": "https://gitea.example.invalid"})
-    check(
-        result.returncode == 0 and release["name"] == "V1.9.0 inside",
-        "public address unreachable from the runner: GITEA_INTERNAL_URL is used instead",
-    )
-    result = run_publish("V1.9.0", {"RELEASE_TOKEN": ""})
-    check(
-        result.returncode != 0 and "RELEASE_TOKEN" in result.stderr, "no token: stops and says which setting is missing"
-    )
-    result = run_publish("V1.9.0", upload=[])
-    check(
-        result.returncode != 0 and "Nothing to upload" in result.stderr, "no files named: stops before touching Gitea"
-    )
-    server.shutdown()
+        result = publish_gitea_release.checked_server(url, "GITHUB_SERVER_URL") == url
+    except ValueError:
+        result = False
+    assert result is accepted
 
 
-# --- plan_github_releases.py: which releases GitHub still needs, after a push from Gitea's mirror ---
+# --- plan_github_releases.py ----------------------------------------------------------------------------------
 def test_plan():
-    """Missing and draft releases are planned oldest first; "Latest" goes only to the newest plain version."""
+    """Missing and draft releases are planned oldest first; Latest goes only to the newest version."""
     plan = plan_github_releases.plan
-    tags = ["v1.0.0", "v1.2.0", "v1.10.0", "v1.3.0-beta", "v1.3.0", "latest", "v1.2", "v1.2.0.1"]
-    releases = [{"tagName": "v1.0.0", "isDraft": False}, {"tagName": "v1.2.0", "isDraft": True}]
+    tags = ["v1.3.4", "v2026.11.29", "v2026.11.29.2", "v2026.11.30", "v2026.12.1", "latest", "v2026.11.29.1"]
+    releases = [{"tagName": "v2026.11.29", "isDraft": False}, {"tagName": "v2026.11.30", "isDraft": True}]
     planned, skipped = plan(tags, releases)
-    check(
-        [entry["tag"] for entry in planned] == ["v1.2.0", "v1.3.0-beta", "v1.3.0", "v1.10.0"] and not skipped,
-        "every version tag without a published release (a draft counts as missing), oldest first; other tags ignored",
-    )
-    check([entry["tag"] for entry in planned if entry["latest"]] == ["v1.10.0"], "only the newest version is Latest")
-    check(
-        plan(["v1.0.0"], [{"tagName": "v1.0.0", "isDraft": False}]) == ([], []),
-        "every release published: nothing to do",
-    )
-    planned, _ = plan(["v1.1.0", "v1.2.0"], [{"tagName": "v1.2.0", "isDraft": False}])
-    check(planned == [{"tag": "v1.1.0", "latest": False}], "an older version published late isn't made Latest")
-    planned, _ = plan(["v1.2.0", "v1.3.0-beta"], [])
-    check(
-        [entry for entry in planned if entry["latest"]] == [{"tag": "v1.2.0", "latest": True}],
-        "a pre-release is never Latest",
-    )
-    planned, skipped = plan(["v0.9.0", "v1.0.0"], [], buildable=lambda tag: tag != "v0.9.0")
-    check(
-        skipped == ["v0.9.0"] and [entry["tag"] for entry in planned] == ["v1.0.0"],
-        "a tag without the scripts is left out",
-    )
+    assert [entry["tag"] for entry in planned] == ["v2026.11.29.2", "v2026.11.30", "v2026.12.1"] and not skipped
+    assert [entry["tag"] for entry in planned if entry["latest"]] == ["v2026.12.1"]
+    assert plan(["v2026.11.29"], [{"tagName": "v2026.11.29", "isDraft": False}]) == ([], [])
+    planned, _ = plan(["v2026.11.9", "v2026.11.10"], [{"tagName": "v2026.11.10", "isDraft": False}])
+    assert planned == [{"tag": "v2026.11.9", "latest": False}]  # an older version published late isn't Latest
+    planned, skipped = plan(["v2026.11.1", "v2026.11.2"], [], buildable=lambda tag: tag != "v2026.11.1")
+    assert skipped == ["v2026.11.1"] and [entry["tag"] for entry in planned] == ["v2026.11.2"]
 
-    # The script itself, in a real repository: an old tag from before scripts/, then two releases, one published.
-    repo = Path(tempfile.mkdtemp(dir=TMP))
+
+def test_plan_script(tmp_path):
+    """The script itself, in a real repository: an old tag from before scripts/, then two releases, one published."""
+    repo = tmp_path
     git = ["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
     subprocess.run([*git, "init", "-q"], check=True)
     subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "old"], check=True)
-    subprocess.run([*git, "tag", "v0.9.0"], check=True)
+    subprocess.run([*git, "tag", "v2026.1.1"], check=True)
     (repo / "scripts").mkdir()
     (repo / "scripts" / "release_notes.py").write_text("")
     subprocess.run([*git, "add", "."], check=True)
     subprocess.run([*git, "commit", "-q", "-m", "scripts"], check=True)
-    subprocess.run([*git, "tag", "v1.0.0"], check=True)
-    subprocess.run([*git, "tag", "v1.1.0"], check=True)
-    (repo / "releases.json").write_text(json.dumps([{"tagName": "v1.0.0", "isDraft": False}]))
+    subprocess.run([*git, "tag", "v2026.2.1"], check=True)
+    subprocess.run([*git, "tag", "v2026.2.1.2"], check=True)
+    (repo / "releases.json").write_text(json.dumps([{"tagName": "v2026.2.1", "isDraft": False}]))
     outputs = repo / "outputs.txt"
-    result = subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / "plan_github_releases.py"), "releases.json", str(outputs)],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-    )
-    check(
-        result.returncode == 0 and outputs.read_text() == 'releases=[{"tag": "v1.1.0", "latest": true}]\n',
-        f"the script writes the plan to the step's outputs ({result.stderr.strip() or outputs.read_text().strip()})",
-    )
-    check("::warning::v0.9.0" in result.stdout, "…and warns, in the run's log, about the tag it can't build")
+    result = run_script("plan_github_releases.py", "releases.json", outputs, cwd=repo)
+    assert result.returncode == 0, result.stderr
+    assert outputs.read_text() == 'releases=[{"tag": "v2026.2.1.2", "latest": true}]\n'
+    assert "::warning::v2026.1.1" in result.stdout
 
 
-# --- workflows: no tool a step runs may send telemetry (the project's rule: no telemetry, ever) ---
+# --- the workflows ----------------------------------------------------------------------------------------------
+def top_level(text, key):
+    """The body of a top-level YAML block (`key:` at the start of a line) as text."""
+    match = re.search(rf"^{key}:\n((?:[ #].*\n|\n)*?)(?=^\S)", text, re.MULTILINE)
+    return match.group(1) if match else ""
+
+
 def test_no_telemetry():
     """Every workflow turns telemetry off for the whole run, before any job, so no step can miss it."""
-    workflows = sorted((ROOT / ".github" / "workflows").glob("*.yml")) + sorted(
-        (ROOT / ".gitea" / "workflows").glob("*.yml")
-    )
-    check(len(workflows) == 5, f"found the five workflows ({len(workflows)})")
-    for path in workflows:
+    assert len(WORKFLOWS) == 5
+    for path in WORKFLOWS:
+        env = top_level(path.read_text(), "env")
+        assert re.search(r'^  GH_TELEMETRY: "false"$', env, re.MULTILINE), path.name
+        assert re.search(r'^  DO_NOT_TRACK: "1"$', env, re.MULTILINE), path.name
+
+
+def test_bash_everywhere():
+    """Every workflow runs its steps with bash, and every shell script uses bash with strict mode."""
+    for path in WORKFLOWS:
+        assert "  run:\n    shell: bash" in top_level(path.read_text(), "defaults"), path.name
+    for script in (ROOT / "scripts").glob("*.sh"):
+        lines = script.read_text().splitlines()
+        assert lines[0] == "#!/usr/bin/env bash" and "set -euo pipefail" in lines, script.name
+        assert os.access(script, os.X_OK), f"{script.name} isn't executable"
+
+
+def test_gitea_needs_nothing_from_github():
+    """Gitea's workflows use no actions, and run in an image pinned by digest."""
+    for path in sorted((ROOT / ".gitea" / "workflows").glob("*.yml")):
         text = path.read_text()
-        top_env = re.search(r"^env:\n((?:[ #].*\n|\n)*?)(?=^\S)", text, re.MULTILINE)
-        body = top_env.group(1) if top_env else ""
-        name = path.relative_to(ROOT)
-        check(
-            re.search(r'^  GH_TELEMETRY: "false"$', body, re.MULTILINE), f"{name} turns off the GitHub CLI's telemetry"
-        )
-        check(re.search(r'^  DO_NOT_TRACK: "1"$', body, re.MULTILINE), f"{name} sets DO_NOT_TRACK")
+        assert not re.search(r"^\s*(- )?uses:", text, re.MULTILINE), path.name
+        images = re.findall(r"image: (\S+)", text)
+        assert images and all(re.fullmatch(r"python:3\.14-\w+@sha256:[0-9a-f]{64}", image) for image in images)
 
 
-if __name__ == "__main__":
-    try:
-        test_notes()
-        test_package()
-        test_publish()
-        test_plan()
-        test_no_telemetry()
-    finally:
-        shutil.rmtree(TMP, ignore_errors=True)
-    print()
-    if FAILURES:
-        print(f"{len(FAILURES)} FAILED")
-        sys.exit(1)
-    print("All checks passed.")
+def test_github_actions_pinned():
+    """Every GitHub action is pinned by a full commit SHA, and actions/checkout only runs where no PR can start it."""
+    for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        text = path.read_text()
+        for action in re.findall(r"uses: (\S+)", text):
+            assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", action), f"{path.name}: {action}"
+        if "pull_request" in top_level(text, "on"):
+            assert "uses: actions/checkout" not in text, path.name
+
+
+def test_minimum_home_assistant_agrees():
+    """hacs.json, the README, Installation and CONTRIBUTING name the same oldest Home Assistant."""
+    minimum = json.loads((ROOT / "hacs.json").read_text())["homeassistant"]
+    assert re.fullmatch(r"\d{4}\.\d{1,2}\.0", minimum)
+    short = minimum.removesuffix(".0")
+    needs = f"**Needs:** Home Assistant {short} or newer"
+    assert needs in (ROOT / "README.md").read_text()
+    assert needs in (ROOT / "docs" / "Installation.md").read_text()
+    marketplace = (ROOT / "CONTRIBUTING.md").read_text().split("### The Marketplace", 1)[1].split("\n##", 1)[0]
+    assert minimum in marketplace
+
+
+def test_docs_linked_from_readme():
+    """Every page in docs/ is in the README's Documentation table."""
+    readme = (ROOT / "README.md").read_text()
+    for page in (ROOT / "docs").glob("*.md"):
+        assert f"(docs/{page.name})" in readme, page.name

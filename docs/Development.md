@@ -1,37 +1,38 @@
 # Development
 
-For anyone changing the code. [CONTRIBUTING.md](../CONTRIBUTING.md) has the rules the code keeps, how to check a change
-and how to release.
+For anyone changing the code. [CONTRIBUTING.md](../CONTRIBUTING.md) has the rules every change follows, how to check
+it and how to release it.
 
 ## Files
 
-```
+```text
 custom_components/nationalgrid/
-  __init__.py        sets up and unloads a login (a config entry); statistics stay when it's removed
+  __init__.py        sets up and unloads a login (a config entry); lets the user delete a stale meter's device
   const.py           the domain, the statistic keys, and every timing (poll, settle window, retries)
   coordinator.py     everything that talks to National Grid and writes the statistics
-  sensor.py          the four sensors per meter
-  config_flow.py     the sign-in form, and the password form for re-authentication
-  manifest.json      metadata, version and the pinned py-nationalgrid
-  translations/en.json   form text and sensor names
-  brand/             icon.png, icon@2x.png
-tests/
-  README.md          what each test checks
-  stubs.py           stand-ins for the parts of Home Assistant the integration uses
-  test_integration.py  nine days against a fake National Grid
-  test_bad_data.py   numbers that aren't numbers, and errors carrying account details
-  test_release.py    the release scripts, publishing against a fake Gitea
-scripts/             the release helpers both release workflows use (see Tests and releases below)
-.gitea/workflows/    tests and releases on Gitea, the main copy (no GitHub needed)
+  entity.py          the base entity: the meter's device, naming, availability, in-place entity ID changes
+  sensor.py          the four sensors per meter, added for new meters without a reload
+  config_flow.py     the sign-in form, re-authentication and reconfiguration
+  diagnostics.py     the diagnostics download, with every private value redacted
+  manifest.json      metadata, the version and the pinned py-nationalgrid
+  translations/en.json   form text, field descriptions, sensor names, error messages
+  icons.json         sensor icons by translation key
+  brand/             icon.png (256×256), icon@2x.png (512×512), drawn from docs/images/icon.svg
+  LICENSE            MIT, shipped in the release zip
+tests/               pytest with pytest-homeassistant-custom-component (see Testing below)
+scripts/             the checks and release helpers every workflow calls (see the table below)
+.gitea/workflows/    tests and releases on Gitea, the main copy (nothing from GitHub needed)
 .github/workflows/   GitHub's checks (hassfest, the Marketplace's) and its copy of each release
-docs/   these pages
+docs/                these pages
 ```
 
-## How data flows
+## How an update works
 
 `NationalGridCoordinator._async_update_data` runs every 15 minutes:
 
-1. On the first poll it finds the meters (`_find_meters`): every electric smart meter on every linked account.
+1. Before the first update of each start, `_async_setup` finds the meters (`_find_meters`): every electric smart
+   meter on every linked account. Once a day after that it looks again: new meters get their sensors through a
+   coordinator listener in `sensor.py`, and the devices of meters that are gone are removed.
 2. Every 12 hours it reads bill history and works out each bill period's rate and the blended rate
    (`_update_rates`). A new bill schedules its period to be rewritten.
 3. On the first poll of each day it schedules the last four days to be rewritten (`SETTLE` in `const.py`).
@@ -47,58 +48,94 @@ docs/   these pages
    | 6 | `_build_rows` | Walks the hours in order, choosing the best data for each, with running totals. |
    | 7 | `_save` | Writes the rows to Home Assistant's statistics. |
 
-The coordinator's `data` is each meter's recent real-time reads, which the sensors read. The Energy dashboard reads
-the statistics, written with `async_add_external_statistics`.
-
 **Choosing data for an hour:** settled data wins; then a complete real-time hour; a recent incomplete hour stops the
 walk until the next poll; an older incomplete hour uses what there is (or what was stored) until settled data
 replaces it.
 
+**Errors:** a sign-in National Grid refuses raises `ConfigEntryAuthFailed` (Home Assistant starts re-authentication);
+anything else that stops the update raises `UpdateFailed` (`ConfigEntryNotReady` during setup). Both use translated
+messages from `translations/en.json` and are raised `from None`, so the library's message (which can hold account
+numbers) never reaches a traceback. Bill history and settled data are optional: each logs one warning when it fails
+and one info line when it recovers.
+
 **Re-importing everyone's history:** bump `HISTORY_VERSION` in `const.py`. The version that's been imported is kept in
 the config entry's data under `history`.
 
-## Tests
+## Data shapes
+
+- `coordinator.meters`: service point → National Grid's meter record (`meterNumber`, `meterPointNumber`,
+  `fuelType`, ...) plus `premise`, `account` and `customer`.
+- `coordinator.data`: service point → that meter's recent real-time reads, oldest first, each
+  `{"start", "end", "value"}` with `value` in kWh (negative for export).
+- `coordinator.rates`: account → (`[(period start, period end, $/kWh)]` newest first, blended $/kWh).
+- Statistics: four per meter, `nationalgrid:<service point>_energy`, `_return`, `_cost`, `_compensation`, hourly,
+  each row with `state` (that hour) and `sum` (the running total).
+
+## Entities and IDs
+
+One device per meter, identified by `(nationalgrid, <service point>)`, a service device named **National Grid
+`<service point>`**. Each sensor's unique ID is `<service point>_<key>` (`power`, `energy_today`, `cost_today`,
+`rate`), and the same key is its translation key (name in `translations/en.json`, icon in `icons.json`). Unique IDs,
+translation keys and statistic IDs never change: changing one is a breaking change.
+
+## Data sources
+
+National Grid only, through [py-nationalgrid](https://github.com/virtitnerd/py-nationalgrid) (pinned exactly in
+`manifest.json`): sign-in, linked accounts, billing accounts and meters, real-time interval reads, settled AMI
+usage, and electric bill history. [Privacy](Privacy.md) lists each host and what is sent.
+
+## Deliberate exceptions
+
+Where this integration doesn't follow a usual rule, and why:
+
+| Rule | What this integration does | Why |
+|---|---|---|
+| Use Home Assistant's shared web session | Its own session from `async_create_clientsession`, released by Home Assistant on unload | National Grid's sign-in needs py-nationalgrid's cookie jar (cookies stored unquoted), which the shared session can't have |
+| Every request has a timeout and follows no redirects | Left to py-nationalgrid | The library makes the requests; its sign-in is a chain of redirects through National Grid's own sign-in service, which can't work without following them |
+| A unique ID from the service, never an email | The login's email, lower case | py-nationalgrid exposes no stable account or user ID (the sign-in's subject ID is private to the library). The email is the National Grid login itself: a different email is a different login, with its own meters |
+| Persistent state in a `Store` | One number, `history`, in the config entry's data | It's a single version marker that must go with the entry; a store file would add a file for one integer |
+| A Configure (options) form | None, so no Settings page | Nothing needs choosing: the poll interval follows National Grid's 15-minute data |
+| Quality scale: everything on one device for a cloud service | One device per meter | A login can have several meters, and the Energy dashboard needs each one's statistics apart |
+| Tests on the current Home Assistant | Tests run on Home Assistant 2026.10.4 | The newest pytest-homeassistant-custom-component (0.13.375) brings 2026.10.4; it moves to 2026.11 once a release exists |
+
+## Testing
 
 ```sh
-python3 tests/test_integration.py
-python3 tests/test_bad_data.py
-python3 tests/test_release.py
-python3 scripts/build_package.py
+scripts/install_checks.sh    # once: ruff (pinned by hash) and requirements_test.txt
+scripts/check.sh             # ruff, pytest, and building and checking the zip
 ```
 
-The simulation is plain Python 3.13, nothing to install. It polls every 15 minutes from a fresh install through nine days that include
-the end of daylight saving time, a meter outage only settled data knows about, outages of the settled service and of
-everything, Home Assistant off for 36 hours and restarted from scratch, a new bill mid-month, and solar export. At the
-end every statistic must be continuous, running totals must add up, settled hours must match the truth exactly, and
-every cost must equal energy × that hour's rate. It prints `all checks passed` when all is well.
+The tests run the integration inside a real Home Assistant (with the recorder) using
+pytest-homeassistant-custom-component, against a fake National Grid (`tests/fake_national_grid.py`) that answers
+like py-nationalgrid from a known "true" usage, with National Grid's delays. Nothing touches the network.
+[tests/README.md](../tests/README.md) lists what each file checks. The longest, `test_simulation.py`, polls every 15
+minutes for nine days through the end of daylight saving time, outages, a restart and a new bill, and checks every
+stored hour against the truth.
 
-The stand-ins can't prove the integration works with real Home Assistant or real National Grid data; try changes
-on a real installation too. Gitea's runner and GitHub also run `ruff`, the release tests and the zip build; GitHub adds
-Home Assistant's `hassfest` and the Marketplace's checks.
+hassfest and the Marketplace's HACS action run only on GitHub, after a push.
 
 ## Tests and releases: the files
 
-Gitea is the main copy of this repository; it push-mirrors to GitHub, the public copy people install from.
-
 | File | What it does |
 |---|---|
-| `.gitea/workflows/test.yml` | Runs every check on each push to Gitea (lint, the tests and building the zip, on Python 3.14), with no actions downloaded from GitHub |
-| `.gitea/workflows/release.yml` | Publishes a release on Gitea (Run workflow button, or a pushed version tag); its tag then reaches GitHub through the push mirror |
-| `.github/workflows/release.yml` | After any push from Gitea's mirror (or from its Run workflow button), publishes every version tag GitHub has no release for yet, with the same files, title and notes as Gitea's: the copy the Marketplace installs from |
-| `.github/workflows/ci.yml` | GitHub's checks on every push: lint, the tests and Home Assistant's `hassfest` (which comes from GitHub, so it runs only there) |
-| `.github/workflows/validate.yml` | The Marketplace's own checks (the HACS action), which its catalog requires; GitHub only, for the same reason |
-| `scripts/release_notes.py` | Shared by both release workflows: checks the version, gives the release's title, writes the notes (install steps with the zip's address on GitHub, then the changelog section) |
-| `scripts/build_package.py` | Builds `dist/nationalgrid.zip`, the same bytes every time, and `dist/SHA256SUMS` (its checksum, published with it), and checks the zip with `check_package.py` |
-| `scripts/check_package.py` | Checks the zip the way it gets installed: one `nationalgrid/` folder, a manifest for that domain at the repository's version, the icon, exactly the integration's files |
-| `scripts/publish_gitea_release.py` | Creates or updates the Gitea release and uploads its files, through Gitea's API (standard library only). Sends the token only to an `https://` address (or `http://` to a host on the runner's network: a container name, a private IP, or a name that resolves only to private IPs), follows no redirects, uploads only `nationalgrid.zip` and `SHA256SUMS`, and never prints Gitea's replies |
-| `scripts/plan_github_releases.py` | Used by the GitHub release workflow: lists the version tags GitHub has no published release for yet, oldest first, and which one becomes "Latest" (standard library only) |
-| `tests/test_release.py` | Tests all five scripts, publishing against a fake Gitea server |
+| `scripts/install_checks.sh` | Installs ruff (`requirements-ci.txt`, pinned by version and wheel hashes) and the test requirements (`requirements_test.txt`) |
+| `scripts/check.sh` | Runs every check: `ruff check`, `ruff format --check`, `pytest`, then `build_package.py` (`lint` or `tests` for half) |
+| `scripts/release_tag.sh` | Works out the tag and commit of a Gitea release run |
+| `scripts/release_notes.py` | Refuses a tag that isn't a date version or doesn't match `manifest.json` and a `## <version>` changelog heading; writes the notes (install steps with the zip's address on GitHub, then the changelog section with absolute links); prints the title |
+| `scripts/build_package.py` | Builds `dist/nationalgrid.zip`, the same bytes every time, and `dist/SHA256SUMS`, then checks the zip with `check_package.py` |
+| `scripts/check_package.py` | Checks the zip the way it gets installed: one `nationalgrid/` folder, a manifest for that domain at the repository's version, the licence, both brand icons at the right size, exactly the integration's files |
+| `scripts/publish_gitea_release.py` | Creates or updates the Gitea release and uploads its files through Gitea's API. Sends the token only to an `https://` address (or `http://` to a host on the runner's network), follows no redirects, uploads only `nationalgrid.zip` and `SHA256SUMS`, and never prints Gitea's replies |
+| `scripts/plan_github_releases.py` | Lists the version tags GitHub has no published release for, oldest first by number, and which one becomes "Latest" |
+| `.gitea/workflows/test.yml` | Every check on each push to Gitea, in `python:3.14-trixie` pinned by digest, with no actions |
+| `.gitea/workflows/release.yml` | On a version tag (or Run workflow): every check, then the Gitea release |
+| `.github/workflows/ci.yml` | Lint, hassfest, and the tests with the zip, on every push and pull request and weekly |
+| `.github/workflows/validate.yml` | The Marketplace's HACS action, daily and on every push |
+| `.github/workflows/release.yml` | After each mirror push: publishes every version tag GitHub has no release for, with the same files, title and notes as Gitea |
+| `tests/test_release.py` | Tests every script above, the workflows' rules, and that the minimum Home Assistant version agrees everywhere |
 
 **What each workflow may do.** Jobs that run checks get a read-only token, and their checkouts don't keep it. Only
 the job that publishes a release may write, and only its publish step gets the release token; on GitHub that job
 installs nothing, rebuilds from the tag and refuses to publish unless its `SHA256SUMS` matches what the check job
-built. The two third-party actions (`hacs/action` and `home-assistant/actions/hassfest`) are pinned to a reviewed
-commit, with the branch and date in a comment. To update one, look over what changed upstream since that commit,
-then put the new commit's full SHA in its place (`git ls-remote https://github.com/hacs/action main`). Both actions
-pull their own Docker image (`ghcr.io/hacs/action:main`, `ghcr.io/home-assistant/hassfest`), which the pin doesn't
-cover; neither job has a token that can write.
+built. Every GitHub action is pinned by full commit SHA, with its tag (or branch and date) in a comment; the Gitea
+image is pinned by digest; ruff by version and wheel hashes. `hacs/action` and `home-assistant/actions/hassfest`
+pull their own Docker images, which the pin doesn't cover; neither job has a token that can write.

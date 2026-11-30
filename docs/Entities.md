@@ -1,4 +1,4 @@
-# Sensors and Statistics
+# Entities
 
 Every electric smart meter becomes a device named **National Grid `<service point>`**, where `<service point>` is
 the meter's service point number from National Grid.
@@ -17,12 +17,17 @@ The sensors are for dashboards and automations. The Energy dashboard uses the st
 They update every 15 minutes. "Today" follows real-time reads, so it lags by however long National Grid takes to
 publish them, and it uses provisional figures (the statistics are corrected later; these sensors aren't).
 
-If you renamed the device or entities, the entity IDs will differ; the unique IDs behind them don't change.
+If you renamed the device or entities, the entity IDs will differ; the unique IDs behind them
+(`<service point>_power`, `_energy_today`, `_cost_today`, `_rate`) never change. Renaming an entity ID keeps its
+history and updates it in place.
+
+Each sensor is unavailable while National Grid can't be reached, and comes back at the next good update. A meter
+that's no longer on your login has its device removed within a day; its statistics stay.
 
 ## Long-term statistics
 
 Each meter gets four hourly statistics. They hold the whole history, and are what the Energy dashboard reads (see
-[Energy Dashboard](Energy-Dashboard.md)).
+[Dashboards and Automations](Dashboards-and-Automations.md)).
 
 | Statistic | ID | Unit |
 |---|---|---|

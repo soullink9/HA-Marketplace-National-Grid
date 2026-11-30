@@ -1,0 +1,10 @@
+{
+  "entity": {
+    "sensor": {
+      "power": { "default": "mdi:transmission-tower" },
+      "energy_today": { "default": "mdi:lightning-bolt" },
+      "cost_today": { "default": "mdi:cash" },
+      "rate": { "default": "mdi:cash-clock" }
+    }
+  }
+}

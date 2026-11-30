@@ -7,7 +7,7 @@ body:
     attributes:
       label: Versions
       description: Home Assistant (Settings → About) and this integration (Settings → Devices & services → National Grid).
-      placeholder: Home Assistant 2026.11.0, National Grid 1.3.0
+      placeholder: Home Assistant 2026.11.3, National Grid 2026.11.29
     validations:
       required: true
   - type: textarea
@@ -16,6 +16,11 @@ body:
       label: What happened, and what you expected
     validations:
       required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen
+      description: The steps that lead to the problem, if you know them.
   - type: dropdown
     id: area
     attributes:
@@ -36,5 +41,5 @@ body:
     id: log
     attributes:
       label: Log
-      description: Settings → System → Logs, search for nationalgrid. Remove anything personal (email, account or meter numbers) before posting.
+      description: Settings → System → Logs, search for nationalgrid. Remove anything personal (email, account or meter numbers) before posting. The diagnostics download (the integration's page → ⋮ → Download diagnostics) has those removed already; attach it if you can.
       render: text

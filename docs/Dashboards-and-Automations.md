@@ -1,4 +1,6 @@
-# Energy Dashboard
+# Dashboards and Automations
+
+## The Energy dashboard
 
 The Energy dashboard reads the integration's **long-term statistics**, not its sensors. National Grid's data arrives
 late, and statistics let each hour land in the right place (and be corrected later), which a sensor can't do.
@@ -25,7 +27,7 @@ Notes:
   the statistics above cover everything.
 - If you have more than one meter, add a grid entry for each.
 
-## When the numbers show up
+### When the numbers show up
 
 - **Hours arrive in whole steps.** An hour is added once all four of its 15-minute reads are in, so the latest hour
   shows up a little after it ends, depending on National Grid.
@@ -34,9 +36,9 @@ Notes:
 - **Cost appears once bills are read.** Until the bill history has been fetched (shortly after setup), new hours have
   energy but no cost. Those hours are priced as soon as the rates are known.
 
-[How It Works](How-It-Works.md) explains each of these in detail.
+[How the Numbers Work](How-the-Numbers-Work.md) explains each of these in detail.
 
-## Statistic IDs
+### Statistic IDs
 
 If you build your own cards (a **Statistics graph**, for example) or automations, the IDs are:
 
@@ -48,3 +50,54 @@ If you build your own cards (a **Statistics graph**, for example) or automations
 | Export credit (your currency) | `nationalgrid:<service point>_compensation` |
 
 These IDs never change between versions, so your Energy dashboard setup keeps working after updates.
+
+## Ready-made cards
+
+These use only Home Assistant's built-in cards. Add one with **Edit dashboard → Add card → Manual**, and replace
+`123456789` with your meter's service point number.
+
+**Usage and cost by day**, from the long-term statistics (so it covers corrected and imported history too):
+
+```yaml
+type: statistics-graph
+title: National Grid by day
+chart_type: bar
+period: day
+stat_types: [change]
+days_to_show: 30
+entities:
+  - nationalgrid:123456789_energy
+  - nationalgrid:123456789_return
+```
+
+**Today at a glance**, from the sensors:
+
+```yaml
+type: entities
+title: National Grid today
+entities:
+  - sensor.national_grid_123456789_grid_power
+  - sensor.national_grid_123456789_energy_imported_today
+  - sensor.national_grid_123456789_cost_today
+  - sensor.national_grid_123456789_effective_rate
+```
+
+## Automations
+
+There are no blueprints; the sensors work with any automation. For example, a notification when today's cost
+passes $5:
+
+```yaml
+alias: National Grid cost alert
+triggers:
+  - trigger: numeric_state
+    entity_id: sensor.national_grid_123456789_cost_today
+    above: 5
+actions:
+  - action: notify.notify
+    data:
+      message: "Today's electricity has cost more than $5 so far."
+```
+
+"Today" follows National Grid's real-time reads, which arrive with a delay, so an alert like this fires a little
+after the fact.

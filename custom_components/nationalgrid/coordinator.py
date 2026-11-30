@@ -38,6 +38,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, UnitOfEnergy
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util, slugify
@@ -85,22 +86,32 @@ def _finite(value):
     """Return `value` as a float, or None if it isn't a finite number (missing, text, NaN or infinity)."""
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
     return number if math.isfinite(number) else None
 
 
 @contextmanager
 def _translate_errors():
-    """Turn National Grid's errors into the ones Home Assistant acts on."""
+    """Turn National Grid's errors into the ones Home Assistant acts on.
+
+    They're raised `from None`: Home Assistant's debug log prints the full chain of a failed setup, and the
+    library's own error would bring its message (request addresses, account numbers) along with it.
+    """
     try:
         yield
     except InvalidAuthError as err:
         # makes Home Assistant ask for the password again
-        raise ConfigEntryAuthFailed(f"National Grid refused the sign-in: {_describe(err)}") from err
+        raise ConfigEntryAuthFailed(
+            translation_domain=DOMAIN, translation_key="auth_failed", translation_placeholders={"error": _describe(err)}
+        ) from None
     except NET_ERRORS as err:
-        # logged, and tried again at the next poll (or setup is retried)
-        raise UpdateFailed(f"National Grid unavailable: {_describe(err)}") from err
+        # logged once, and tried again at the next poll (during setup, Home Assistant retries the setup instead)
+        raise UpdateFailed(
+            translation_domain=DOMAIN,
+            translation_key="cannot_connect",
+            translation_placeholders={"error": _describe(err)},
+        ) from None
 
 
 def _local(value):
@@ -167,6 +178,9 @@ class NationalGridCoordinator(DataUpdateCoordinator[dict[str, list[dict]]]):
         # "Long ago", so the first poll fetches bill history and is allowed to ask for settled data.
         self._rates_checked = datetime.min.replace(tzinfo=UTC)
         self._settled_retry = datetime.min.replace(tzinfo=UTC)  # don't ask for settled data again before this
+        # Which optional services are failing right now, so each problem is logged once (warning) and its
+        # recovery once (info), not at every poll.
+        self._failing: set[str] = set()
 
     async def _async_setup(self) -> None:
         """Find the meters, once per start: Home Assistant runs this just before the first update."""
@@ -181,6 +195,11 @@ class NationalGridCoordinator(DataUpdateCoordinator[dict[str, list[dict]]]):
                 await self._update_rates()
             today = dt_util.now().date()
             if self._today != today:
+                if self._today is not None:
+                    # Once a day, pick up meters added to (or removed from) the login. The first update of a start
+                    # doesn't need to: _async_setup has just found them.
+                    await self._find_meters()
+                    self._remove_stale_devices()
                 # First update of the day: swap the last few days of real-time estimates for settled data.
                 self._today = today
                 for service_point in self.meters:
@@ -198,18 +217,38 @@ class NationalGridCoordinator(DataUpdateCoordinator[dict[str, list[dict]]]):
 
         Gas meters and meters without AMI (smart meter) data are skipped: they have no real-time reads.
         """
-        self.meters = {}
+        meters = {}  # built up first, so a failure halfway keeps the meters already known
         for link in await self.api.get_linked_accounts():
             account_id = link["billingAccountId"]
             account = await self.api.get_billing_account(account_id)
             for meter in account["meter"]["nodes"]:
                 if meter.get("hasAmiSmartMeter") and "gas" not in str(meter.get("fuelType")).lower():
-                    self.meters[str(meter["servicePointNumber"])] = {
+                    meters[str(meter["servicePointNumber"])] = {
                         **meter,
                         "premise": str(account["premiseNumber"]),
                         "account": account_id,
                         "customer": str(account.get("customerNumber")),
                     }
+        self.meters = meters
+
+    def _remove_stale_devices(self):
+        """Remove the devices of meters no longer on the login (their statistics stay in the database)."""
+        registry = dr.async_get(self.hass)
+        for device in dr.async_entries_for_config_entry(registry, self.config_entry.entry_id):
+            if not any(domain == DOMAIN and ident in self.meters for domain, ident in device.identifiers):
+                registry.async_update_device(device.id, remove_config_entry_id=self.config_entry.entry_id)
+
+    def _problem(self, service, message, err):
+        """Log a failing optional service: a warning the first time, then only at debug level until it recovers."""
+        level = logging.DEBUG if service in self._failing else logging.WARNING
+        self._failing.add(service)
+        _LOGGER.log(level, "%s: %s", message, _describe(err))
+
+    def _recovered(self, service, message):
+        """Log once that a service which was failing works again."""
+        if service in self._failing:
+            self._failing.discard(service)
+            _LOGGER.info(message)
 
     def _rewrite_from(self, service_point, since):
         """Schedule a meter's statistics to be rewritten from `since` onwards at its next update.
@@ -230,8 +269,9 @@ class NationalGridCoordinator(DataUpdateCoordinator[dict[str, list[dict]]]):
             try:
                 bills = await self.api.get_electric_bill_history(account, customer)
             except Exception as err:  # noqa: BLE001 - billing being down must never stop usage tracking
-                _LOGGER.warning("Could not fetch National Grid bill history: %s", _describe(err))
+                self._problem("bills", "Could not fetch National Grid bill history", err)
                 continue
+            self._recovered("bills", "National Grid bill history is available again")
             bills = self._usable_bills(bills)
             if not bills:
                 continue
@@ -269,9 +309,12 @@ class NationalGridCoordinator(DataUpdateCoordinator[dict[str, list[dict]]]):
     def rate(self, service_point, hour=None):
         """Return the $/kWh for an hour: its bill period's rate, or the blended rate (also when `hour` is None).
 
-        Returns None until bill history has been fetched once.
+        Returns None until bill history has been fetched once, and for a meter no longer on the login.
         """
-        periods, blended = self.rates.get(self.meters[service_point]["account"], ([], None))
+        meter = self.meters.get(service_point)
+        if meter is None:
+            return None
+        periods, blended = self.rates.get(meter["account"], ([], None))
         if hour:
             for start, end, period_rate in periods:
                 if start <= hour < end:
@@ -426,8 +469,9 @@ class NationalGridCoordinator(DataUpdateCoordinator[dict[str, list[dict]]]):
             if unusable:
                 _LOGGER.debug("Skipped %d settled hours with readings that aren't numbers", len(unusable))
             settled = {hour: _split(net) for hour, net in net_by_hour.items() if hour not in unusable}
+            self._recovered("settled", "National Grid settled usage is available again")
         except NET_ERRORS as err:
-            _LOGGER.warning("National Grid settled usage unavailable, using real-time data: %s", _describe(err))
+            self._problem("settled", "National Grid settled usage unavailable, using real-time data", err)
             failed = True
             self._settled_retry = now + RETRY_AFTER_ERROR
         if full and not settled:

@@ -1,5 +1,6 @@
-# Checks every push and pull request, weekly (to catch Home Assistant changes), and on demand.
-# Everything here except hassfest can also be run locally; see CONTRIBUTING.md.
+# Checks every push and pull request, weekly (to catch Home Assistant changes), and on demand: lint, Home
+# Assistant's hassfest, and the tests with the zip build. The checks are the scripts in scripts/, the same ones
+# Gitea runs; only hassfest is GitHub-only.
 name: CI
 
 on:
@@ -9,14 +10,16 @@ on:
     - cron: "0 6 * * 1"
   workflow_dispatch:
 
-# Read-only: nothing here publishes. Checkouts don't keep the token either (persist-credentials: false), so the
-# tools these jobs install can't use it.
+defaults:
+  run:
+    shell: bash
+
+# Read-only: nothing here publishes, and no job keeps a token in its checkout.
 permissions:
   contents: read
 
-# No telemetry from any tool a step runs: GH_TELEMETRY for the GitHub CLI (on by default),
-# DO_NOT_TRACK for any other tool that honours it. tests/test_release.py checks every workflow sets both.
 env:
+  # No telemetry from any tool a job runs (gh's opt-out, and DO_NOT_TRACK for the rest). Checked by test_release.py.
   GH_TELEMETRY: "false"
   DO_NOT_TRACK: "1"
 
@@ -25,40 +28,42 @@ jobs:
     name: Lint and format (ruff)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v7
+      # Plain git, not actions/checkout: on pull requests checkout sends GitHub a report with no way to turn it off.
+      - name: Get the code
+        run: |
+          git init -q . && git fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
-      - run: pip install ruff
-      - run: ruff check
-      - run: ruff format --check
+      - run: scripts/install_checks.sh lint
+      - run: scripts/check.sh lint
 
   hassfest:
     name: Home Assistant's integration checks (hassfest)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      # Plain git, not actions/checkout: on pull requests checkout sends GitHub a report with no way to turn it off.
+      - name: Get the code
+        run: |
+          git init -q . && git fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
       # Third-party code, so pinned to a reviewed commit (the comment says which branch it was on) rather than
       # following a branch that could change. Update it by hand now and then: hassfest's checks follow Home Assistant.
       - uses: home-assistant/actions/hassfest@9e9565e68f5a70d874202871f4c4064d23814235 # master, 2026-11-23
 
   tests:
-    name: Tests (nine-day simulation)
+    name: Tests and the zip
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      # Home Assistant 2026.11 runs on Python 3.14 and supports nothing older, so that's what the tests run on
-      - uses: actions/setup-python@v7
+      # Plain git, not actions/checkout: on pull requests checkout sends GitHub a report with no way to turn it off.
+      - name: Get the code
+        run: |
+          git init -q . && git fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      # Home Assistant 2026.11 runs on Python 3.14 and supports nothing older, so that's what the tests run on.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
-      - run: python tests/test_integration.py
-      - run: python tests/test_bad_data.py
-      - run: python tests/test_release.py
-      - name: Build nationalgrid.zip, and check it installs
-        run: python scripts/build_package.py
+      - run: scripts/install_checks.sh
+      - run: scripts/check.sh tests
