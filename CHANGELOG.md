@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026.12.12
+
+A maintenance release after a security review of every dependency. Nothing changes in the integration itself or in
+your setup.
+
+- Its one requirement, py-nationalgrid 0.6.8, is still the newest release and has no known vulnerabilities.
+
+### Repository
+
+- ruff 0.17.6 → 0.17.7 (`requirements-ci.txt`, by version and wheel hashes).
+- Gitea's jobs run the current `python:3.14-trixie` image, pinned by its new digest, which brings the latest Debian
+  and Python security fixes.
+- GitHub's actions (`actions/checkout` v7.0.1, `actions/setup-python` v7.1.0, `actions/upload-artifact` v7.0.2,
+  `actions/download-artifact` v8.0.2, hassfest and the HACS action) were already at their newest commits.
+- The tests still run on Home Assistant 2026.10.4 with pytest-homeassistant-custom-component 0.13.375, the newest
+  release. That Home Assistant pins Pillow 12.3.0, which has published vulnerabilities fixed in 13.0.0; the tests
+  never open an image, and Home Assistant 2026.11 and newer, which the integration needs, ship Pillow 13.0.0.
+
 ## 2026.11.29
 
 Versions are now dates: this is 2026.11.29, the release after 1.3.4, and the Marketplace offers it as an update as

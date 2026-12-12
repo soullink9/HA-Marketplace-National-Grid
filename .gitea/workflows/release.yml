@@ -55,7 +55,7 @@ jobs:
     permissions:
       contents: read
     container:
-      image: python:3.14-trixie@sha256:40bc16b613d4d54b03d301542b3123b855b167a66436bfdc91004e46d3a64043 # 3.14-trixie
+      image: python:3.14-trixie@sha256:66092eb6ee511638a8923191cfb9e508740ab7c40c2b38e34e00d3b890ff2947 # 3.14-trixie
     steps:
       # The one step that can't live in scripts/: the scripts arrive with the code. The token goes to git only through
       # this step's environment, never on the command line or into .git/config.
@@ -86,7 +86,7 @@ jobs:
     permissions:
       contents: write
     container:
-      image: python:3.14-trixie@sha256:40bc16b613d4d54b03d301542b3123b855b167a66436bfdc91004e46d3a64043 # 3.14-trixie
+      image: python:3.14-trixie@sha256:66092eb6ee511638a8923191cfb9e508740ab7c40c2b38e34e00d3b890ff2947 # 3.14-trixie
     steps:
       # The one step that can't live in scripts/: the scripts arrive with the code. The token goes to git only through
       # this step's environment, never on the command line or into .git/config.
