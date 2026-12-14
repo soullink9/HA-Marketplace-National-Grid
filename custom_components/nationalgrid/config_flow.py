@@ -7,10 +7,10 @@ also for the same login: a different login is a different entry, with its own me
 
 from collections.abc import Mapping
 import logging
-from typing import Any
+from typing import Any, override
 
 from aiohttp import ClientError
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
@@ -60,9 +60,10 @@ class NationalGridConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
     MINOR_VERSION = 1
 
+    @override
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Show the form, then try to sign in with what was entered."""
-        errors = {}
+        errors: dict[str, str] = {}
         if user_input:
             await self.async_set_unique_id(user_input[CONF_USERNAME].lower())
             self._abort_if_unique_id_configured()  # before signing in: no need to check a login that's already added
@@ -88,9 +89,11 @@ class NationalGridConfigFlow(ConfigFlow, domain=DOMAIN):
         """Enter the password again without waiting for National Grid to reject the old one."""
         return await self._password_step("reconfigure", self._get_reconfigure_entry(), user_input)
 
-    async def _password_step(self, step_id, entry, user_input) -> ConfigFlowResult:
+    async def _password_step(
+        self, step_id: str, entry: ConfigEntry, user_input: dict[str, Any] | None
+    ) -> ConfigFlowResult:
         """The form reauth and reconfigure share: a new password for the entry's own login, checked first."""
-        errors = {}
+        errors: dict[str, str] = {}
         if user_input:
             data = {CONF_USERNAME: entry.data[CONF_USERNAME], CONF_PASSWORD: user_input[CONF_PASSWORD]}
             if not (error := await _sign_in_error(self.hass, data)):

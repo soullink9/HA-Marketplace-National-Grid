@@ -17,6 +17,7 @@ custom_components/nationalgrid/
   manifest.json      metadata, the version and the pinned py-nationalgrid
   translations/en.json   form text, field descriptions, sensor names, error messages
   icons.json         sensor icons by translation key
+  quality_scale.yaml every rule of Home Assistant's quality scale: done, or exempt and why (see below)
   brand/             icon.png (256×256), icon@2x.png (512×512), drawn from docs/images/icon.svg
   LICENSE            MIT, shipped in the release zip
 tests/               pytest with pytest-homeassistant-custom-component (see Testing below)
@@ -84,25 +85,51 @@ National Grid only, through [py-nationalgrid](https://github.com/virtitnerd/py-n
 `manifest.json`): sign-in, linked accounts, billing accounts and meters, real-time interval reads, settled AMI
 usage, and electric bill history. [Privacy](Privacy.md) lists each host and what is sent.
 
+## Quality scale
+
+The integration meets every rule of Home Assistant's [integration quality
+scale](https://www.home-assistant.io/docs/quality_scale/) up to **Platinum**, and says so in `manifest.json`
+(`"quality_scale": "platinum"`). `custom_components/nationalgrid/quality_scale.yaml` lists each rule, in the format
+Home Assistant core uses, as `done` or `exempt` with the reason. Home Assistant only checks that file for its own
+integrations, so `tests/test_quality_scale.py` does it here: every current rule listed, every exemption explained,
+and the typed config entry used in every entry point.
+
+What keeps the rules true:
+
+- **strict-typing:** `scripts/check.sh` runs mypy with Home Assistant core's strict settings (in `pyproject.toml`)
+  against the Home Assistant the tests install. py-nationalgrid ships its own type hints (`py.typed`), and its
+  replies are typed through its `TypedDict` models.
+- **test-coverage** and **config-flow-test-coverage:** `scripts/check.sh` runs the tests with coverage and
+  `scripts/check_coverage.py` fails the run if any file is under 95% or the config flow under 100%.
+- **async-dependency** and **inject-websession:** py-nationalgrid is asyncio on aiohttp and takes the session it's
+  given. The integration hands it one from Home Assistant (`async_create_clientsession`) rather than the shared
+  one, because its sign-in needs the library's cookie jar; the rule allows a session of its own for cookies.
+- **Exempt rules:** there are no actions, triggers or conditions (so their docs and errors don't apply), no options
+  form, nothing to discover on the local network (National Grid is a cloud service), and nothing that needs a
+  repair issue (the only problem the user must fix, a rejected password, starts re-authentication).
+
+When Home Assistant adds a rule, add it to `TIERS` in the test and to `quality_scale.yaml`, and meet it or write
+down why it doesn't apply.
+
 ## Deliberate exceptions
 
 Where this integration doesn't follow a usual rule, and why:
 
 | Rule | What this integration does | Why |
 |---|---|---|
-| Use Home Assistant's shared web session | Its own session from `async_create_clientsession`, released by Home Assistant on unload | National Grid's sign-in needs py-nationalgrid's cookie jar (cookies stored unquoted), which the shared session can't have |
+| Use Home Assistant's shared web session | Its own session from `async_create_clientsession`, released by Home Assistant on unload | National Grid's sign-in needs py-nationalgrid's cookie jar (cookies stored unquoted), which the shared session can't have. The quality scale's inject-websession rule allows this |
 | Every request has a timeout and follows no redirects | Left to py-nationalgrid | The library makes the requests; its sign-in is a chain of redirects through National Grid's own sign-in service, which can't work without following them |
 | A unique ID from the service, never an email | The login's email, lower case | py-nationalgrid exposes no stable account or user ID (the sign-in's subject ID is private to the library). The email is the National Grid login itself: a different email is a different login, with its own meters |
 | Persistent state in a `Store` | One number, `history`, in the config entry's data | It's a single version marker that must go with the entry; a store file would add a file for one integer |
 | A Configure (options) form | None, so no Settings page | Nothing needs choosing: the poll interval follows National Grid's 15-minute data |
 | Quality scale: everything on one device for a cloud service | One device per meter | A login can have several meters, and the Energy dashboard needs each one's statistics apart |
-| Tests on the current Home Assistant | Tests run on Home Assistant 2026.10.4 | The newest pytest-homeassistant-custom-component (0.13.375) brings 2026.10.4; it moves to 2026.11 once a release exists |
+| Tests on the current Home Assistant | Tests and mypy run on Home Assistant 2026.10.4 | The newest pytest-homeassistant-custom-component (0.13.375) brings 2026.10.4; it moves to 2026.11 once a release exists. Until then `entity.py` carries two type-check ignores for 2026.11's entity ID hook |
 
 ## Testing
 
 ```sh
-scripts/install_checks.sh    # once: ruff (pinned by hash) and requirements_test.txt
-scripts/check.sh             # ruff, pytest, and building and checking the zip
+scripts/install_checks.sh    # once: ruff (pinned by hash) and requirements_test.txt (with mypy)
+scripts/check.sh             # ruff, mypy, pytest with coverage, and building and checking the zip
 ```
 
 The tests run the integration inside a real Home Assistant (with the recorder) using
@@ -118,8 +145,9 @@ hassfest and the Marketplace's HACS action run only on GitHub, after a push.
 
 | File | What it does |
 |---|---|
-| `scripts/install_checks.sh` | Installs ruff (`requirements-ci.txt`, pinned by version and wheel hashes) and the test requirements (`requirements_test.txt`) |
-| `scripts/check.sh` | Runs every check: `ruff check`, `ruff format --check`, `pytest`, then `build_package.py` (`lint` or `tests` for half) |
+| `scripts/install_checks.sh` | Installs ruff (`requirements-ci.txt`, pinned by version and wheel hashes) and the test requirements (`requirements_test.txt`: the test package and mypy, pinned exactly) |
+| `scripts/check.sh` | Runs every check: `ruff check`, `ruff format --check`, `mypy` (strict), `pytest` with coverage, `check_coverage.py`, then `build_package.py` (`lint` or `tests` for half) |
+| `scripts/check_coverage.py` | Fails unless every integration file has over 95% test coverage and the config flow 100% (the quality scale's coverage rules) |
 | `scripts/release_tag.sh` | Works out the tag and commit of a Gitea release run |
 | `scripts/release_notes.py` | Refuses a tag that isn't a date version or doesn't match `manifest.json` and a `## <version>` changelog heading; writes the notes (install steps with the zip's address on GitHub, then the changelog section with absolute links); prints the title |
 | `scripts/build_package.py` | Builds `dist/nationalgrid.zip`, the same bytes every time, and `dist/SHA256SUMS`, then checks the zip with `check_package.py` |

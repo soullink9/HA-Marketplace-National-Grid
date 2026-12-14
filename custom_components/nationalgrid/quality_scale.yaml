@@ -1,0 +1,84 @@
+# Home Assistant's integration quality scale (https://www.home-assistant.io/docs/quality_scale/), rule by rule,
+# in the format Home Assistant core uses. Every rule up to Platinum is "done", or "exempt" with the reason.
+# tests/test_quality_scale.py checks that every current rule is listed, and docs/Development.md explains them.
+rules:
+  # Bronze
+  action-setup:
+    status: exempt
+    comment: The integration registers no actions.
+  appropriate-polling: done # every 15 minutes, National Grid's real-time interval
+  brands: done # brand/icon.png and brand/icon@2x.png, original artwork
+  common-modules: done # coordinator.py and entity.py
+  config-flow: done # with a data_description for every field
+  config-flow-test-coverage: done # 100%, checked by scripts/check_coverage.py
+  dependency-transparency: done # py-nationalgrid: Apache-2.0, on PyPI, published from tagged GitHub releases by CI
+  docs-actions:
+    status: exempt
+    comment: The integration registers no actions.
+  docs-conditions:
+    status: exempt
+    comment: The integration provides no automation conditions.
+  docs-high-level-description: done # README
+  docs-installation-instructions: done # docs/Installation.md
+  docs-removal-instructions: done # docs/Installation.md, "Removing"
+  docs-triggers:
+    status: exempt
+    comment: The integration provides no automation triggers.
+  entity-event-setup: done # the coordinator listener for new meters is added with entry.async_on_unload
+  entity-unique-id: done # <service point>_<key>
+  has-entity-name: done
+  runtime-data: done # the coordinator in entry.runtime_data, typed NationalGridConfigEntry
+  test-before-configure: done # the setup form signs in before creating the entry
+  test-before-setup: done # async_config_entry_first_refresh raises ConfigEntryNotReady or ConfigEntryAuthFailed
+  unique-config-entry: done # one entry per National Grid login
+
+  # Silver
+  action-exceptions:
+    status: exempt
+    comment: The integration registers no actions.
+  config-entry-unloading: done
+  docs-configuration-parameters:
+    status: exempt
+    comment: There is no options (Configure) form; nothing needs choosing.
+  docs-installation-parameters: done # docs/Installation.md, "Adding the integration"
+  entity-unavailable: done # unavailable when an update fails or the meter leaves the login
+  integration-owner: done # @soullink9
+  log-when-unavailable: done # the coordinator logs once when National Grid fails and once when it's back
+  parallel-updates: done # PARALLEL_UPDATES = 0: the coordinator does all fetching
+  reauthentication-flow: done
+  test-coverage: done # over 95% in every file, checked by scripts/check_coverage.py
+
+  # Gold
+  devices: done # one service device per meter
+  diagnostics: done # every credential and account, premise, meter and service point number redacted
+  discovery:
+    status: exempt
+    comment: National Grid is a cloud service with nothing on the local network to discover.
+  discovery-update-info:
+    status: exempt
+    comment: National Grid is a cloud service with nothing on the local network to discover.
+  docs-data-update: done # docs/How-the-Numbers-Work.md
+  docs-examples: done # docs/Dashboards-and-Automations.md
+  docs-known-limitations: done # docs/Troubleshooting.md, "Known issues"
+  docs-supported-devices: done # docs/How-the-Numbers-Work.md, "Which meters are included"
+  docs-supported-functions: done # docs/Entities.md
+  docs-troubleshooting: done # docs/Troubleshooting.md
+  docs-use-cases: done # README and docs/Dashboards-and-Automations.md
+  dynamic-devices: done # meters added to the login get their device and sensors without a reload
+  entity-category: done # every sensor is a primary reading, so none has a category
+  entity-device-class: done # power, energy and monetary; the rate (currency per kWh) has no device class
+  entity-disabled-by-default: done # all four sensors are primary readings, so all are enabled
+  entity-translations: done
+  exception-translations: done # setup and update errors use translation keys under "exceptions"
+  icon-translations: done # icons.json
+  reconfiguration-flow: done # a new password for the same login
+  repair-issues:
+    status: exempt
+    comment: >-
+      Nothing needs the user's action except a rejected password, which the re-authentication flow handles.
+  stale-devices: done # removed when the meter leaves the login; a stale device can be deleted from its page
+
+  # Platinum
+  async-dependency: done # py-nationalgrid is asyncio, on aiohttp
+  inject-websession: done # an aiohttp session from async_create_clientsession, with the library's cookie jar
+  strict-typing: done # mypy with Home Assistant core's strict settings; py-nationalgrid ships py.typed

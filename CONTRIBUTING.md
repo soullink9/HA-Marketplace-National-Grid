@@ -12,13 +12,15 @@ Everything runs on Python 3.14, the version Home Assistant 2026.11 runs on.
 python -m pip install --require-hashes --only-binary=:all: -r requirements-ci.txt
 python -m pip install -r requirements_test.txt
 ruff check && ruff format --check
-pytest
+mypy
+mkdir -p dist && pytest --cov=custom_components/nationalgrid --cov-report=json:dist/coverage.json
+python3 scripts/check_coverage.py dist/coverage.json
 python3 scripts/build_package.py
 ```
 
 `scripts/install_checks.sh` and `scripts/check.sh` do exactly that, and are what every workflow runs, on Gitea and
 on GitHub. If your Python is older, use `uv venv -p 3.14 .venv`, `uv pip install --python .venv -r
-requirements_test.txt`, and run `.venv/bin/pytest`. Home Assistant's hassfest and the Marketplace's HACS action run
+requirements_test.txt`, and run `.venv/bin/mypy` and `.venv/bin/pytest`. Home Assistant's hassfest and the Marketplace's HACS action run
 only on GitHub, after a push.
 
 ## Standards for every change
@@ -31,7 +33,11 @@ only on GitHub, after a push.
   entries, `snake_case` in Python.
 - **Docs in step.** README, `docs/`, docstrings, comments and `CHANGELOG.md` change in the same commit as the code
   they describe. `docs/Privacy.md` lists every host the integration contacts.
-- **Tests green, behaviour kept.** Every bug fix adds the situation that caused it as a test.
+- **Tests green, behaviour kept.** Every bug fix adds the situation that caused it as a test, and every file keeps
+  over 95% test coverage (the config flow 100%).
+- **Fully typed.** Every function has type hints and mypy passes with Home Assistant core's strict settings. The
+  integration meets Home Assistant's quality scale up to Platinum; `quality_scale.yaml` records each rule, and a
+  change that affects one updates it (see [Development](docs/Development.md#quality-scale)).
 - **No new dependencies without approval.** Not in `manifest.json`, the test requirements or CI. Ask in an issue
   first. The integration needs only py-nationalgrid.
 - **No telemetry, ever.** Not in the integration, its dependencies, the workflows or the scripts. Every workflow sets

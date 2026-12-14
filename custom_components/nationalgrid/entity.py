@@ -4,6 +4,8 @@ One device per meter (a login can have several), named after the meter's service
 a cloud service, so the device is a service device: there is nothing to reach on the local network.
 """
 
+from typing import override
+
 from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -34,16 +36,22 @@ class NationalGridEntity(CoordinatorEntity[NationalGridCoordinator]):
         )
 
     @property
+    @override
     def available(self) -> bool:
         """Unavailable only when the last update failed or the meter is no longer on the login."""
         return super().available and self.service_point in self.coordinator.meters
 
     @callback
-    def async_entity_id_changed(self, old_entity_id: str) -> None:
+    @override
+    def async_entity_id_changed(self, old_entity_id: str) -> None:  # type: ignore[misc, unused-ignore]
         """Opt in to Home Assistant 2026.11's in-place entity ID change.
 
         When the user renames the entity ID, Home Assistant updates this entity where it stands instead of removing
         and re-adding it (mandatory from 2027.11). Nothing here is keyed on the entity ID, so there's nothing to
         move; Home Assistant writes the state under the new ID once this returns.
+
+        The type-check ignores are there because the tests (and so mypy) still run on Home Assistant 2026.10, which
+        doesn't have this hook yet; "unused-ignore" keeps them quiet on 2026.11 and later. Remove them once
+        requirements_test.txt brings Home Assistant 2026.11 or newer.
         """
-        super().async_entity_id_changed(old_entity_id)
+        super().async_entity_id_changed(old_entity_id)  # type: ignore[misc, unused-ignore]

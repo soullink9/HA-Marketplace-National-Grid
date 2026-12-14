@@ -31,6 +31,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import build_package  # noqa: E402,I001  (scripts/ is put on the path just above)
+import check_coverage  # noqa: E402
 import check_package  # noqa: E402
 import plan_github_releases  # noqa: E402
 import publish_gitea_release  # noqa: E402
@@ -496,3 +497,20 @@ def test_docs_linked_from_readme():
     readme = (ROOT / "README.md").read_text()
     for page in (ROOT / "docs").glob("*.md"):
         assert f"(docs/{page.name})" in readme, page.name
+
+
+def test_coverage_minimums():
+    """check_coverage.py names every file under 95%, a config flow under 100%, and an empty report."""
+
+    def report(**percents):
+        return {
+            "files": {
+                f"custom_components/nationalgrid/{name}.py": {"summary": {"percent_covered": percent}}
+                for name, percent in percents.items()
+            }
+        }
+
+    assert check_coverage.problems_in(report(coordinator=95.1, config_flow=100.0)) == []
+    problems = check_coverage.problems_in(report(coordinator=94.9, sensor=99.0, config_flow=99.5))
+    assert len(problems) == 2 and "coordinator.py: 94.9%" in problems[1] and "config_flow.py" in problems[0]
+    assert check_coverage.problems_in({"files": {}}) == ["the coverage report lists no files"]

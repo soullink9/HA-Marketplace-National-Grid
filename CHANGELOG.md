@@ -1,5 +1,26 @@
 # Changelog
 
+## 2026.12.13
+
+The integration now meets every rule of Home Assistant's integration quality scale up to **Platinum**, the top tier.
+Nothing changes in how NG works or in your setup.
+
+- The manifest declares the Platinum tier, and `quality_scale.yaml` lists every rule as done, or exempt with the
+  reason (no actions, triggers, conditions or options form, and nothing on the local network to discover).
+- The code is fully typed and passes Home Assistant core's strict type checks.
+
+### Repository
+
+- mypy 2.4.1 (the version Home Assistant core uses, with its own requirements, pinned in `requirements_test.txt`)
+  runs in `scripts/check.sh` with core's strict settings from `pyproject.toml`.
+- `scripts/check.sh` now runs the tests with coverage, and the new `scripts/check_coverage.py` fails the run when
+  any file is under 95% or the config flow under 100%.
+- New `tests/test_quality_scale.py`: every current rule listed, every exemption explained and still true, the
+  manifest's tier, and the typed config entry in every entry point.
+- Real-time reads, meters and bills now have typed shapes in `coordinator.py`; the reads passed to the sensors keep
+  only their start, end and value.
+- `docs/Development.md` has a Quality scale section; CONTRIBUTING.md lists the new checks.
+
 ## 2026.12.12
 
 A maintenance release after a security review of every dependency. Nothing changes in the integration itself or in

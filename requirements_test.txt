@@ -4,3 +4,11 @@
 pytest-homeassistant-custom-component==0.13.375
 # The integration's own requirement (manifest.json), which the tests import; Home Assistant installs it at runtime.
 py-nationalgrid==0.6.8
+# mypy, the type checker Home Assistant core uses, at the version core pins: scripts/check.sh runs it with core's
+# strict settings (the quality scale's "strict-typing" rule). It checks against the Home Assistant installed above.
+# Its own requirements are pinned too, so every run checks with the same tools.
+mypy==2.4.1
+mypy-extensions==1.2.0
+pathspec==1.1.1
+librt==0.17.0
+ast-serialize==0.13.1

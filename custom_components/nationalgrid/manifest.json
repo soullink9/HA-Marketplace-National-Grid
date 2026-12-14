@@ -18,8 +18,9 @@
   "loggers": [
     "py_nationalgrid"
   ],
+  "quality_scale": "platinum",
   "requirements": [
     "py-nationalgrid==0.6.8"
   ],
-  "version": "2026.12.12"
+  "version": "2026.12.13"
 }

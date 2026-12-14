@@ -10,7 +10,7 @@ scripts/install_checks.sh   # once
 python -m pytest
 ```
 
-`scripts/check.sh` runs them with ruff and the zip build, as every workflow does.
+`scripts/check.sh` runs them with ruff, mypy, a per-file coverage check and the zip build, as every workflow does.
 
 | File | What it checks |
 |---|---|
@@ -24,7 +24,8 @@ python -m pytest
 | `test_translations.py` | No URL in any translation, every name and icon resolves, every field has a description, every error has text |
 | `test_simulation.py` | Nine days of polls through the end of daylight saving time, outages, a restart and a new bill, every stored hour checked against the truth |
 | `test_bad_data.py` | Bills, settled readings and real-time reads holding NaN, infinity, text or nothing never reach the statistics or sensors; errors are logged by type and status, never with their message |
-| `test_release.py` | The release scripts (against a fake Gitea server), the workflows' rules (no telemetry, bash, pins, nothing from GitHub on Gitea), and that the minimum Home Assistant version agrees everywhere |
+| `test_quality_scale.py` | `quality_scale.yaml` lists every current quality scale rule, done or exempt with a reason; the manifest claims Platinum; the exemptions still hold; the typed config entry is used everywhere |
+| `test_release.py` | The release scripts (against a fake Gitea server), the per-file coverage check, the workflows' rules (no telemetry, bash, pins, nothing from GitHub on Gitea), and that the minimum Home Assistant version agrees everywhere |
 
 The tests currently run on Home Assistant 2026.10.4, the newest pytest-homeassistant-custom-component brings; try
 changes on a real Home Assistant 2026.11 too.

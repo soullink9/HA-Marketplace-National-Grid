@@ -53,7 +53,7 @@ jobs:
       - uses: home-assistant/actions/hassfest@9e9565e68f5a70d874202871f4c4064d23814235 # master, 2026-11-23
 
   tests:
-    name: Tests and the zip
+    name: Types, tests and the zip
     runs-on: ubuntu-latest
     steps:
       # Plain git, not actions/checkout: on pull requests checkout sends GitHub a report with no way to turn it off.
