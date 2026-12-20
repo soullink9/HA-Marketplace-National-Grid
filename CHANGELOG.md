@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026.12.20
+
+A maintenance release that updates the dependencies. Nothing changes in how NG works or in your setup.
+
+- Its one requirement is now py-nationalgrid 0.7.0 (was 0.6.8). It has no telemetry and only talks to National Grid's
+  own servers.
+
+### Repository
+
+- ruff 0.17.8 (was 0.17.7) and mypy 2.5.0 (was 2.4.1), with their pins and hashes updated.
+- The Gitea CI image is the current `python:3.14-trixie` digest.
+- The GitHub Actions and the Home Assistant version the tests run on are already the newest, so they stay.
+
 ## 2026.12.13
 
 The integration now meets every rule of Home Assistant's integration quality scale up to **Platinum**, the top tier.
